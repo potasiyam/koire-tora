@@ -102,7 +102,8 @@ or in `~/.pi/agent/mcp.json` (user) / `.pi/mcp.json` (project):
 
 ## REST API
 
-All `/api/*` routes need `Authorization: Bearer <token>`.
+All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
+`data/token.txt`).
 
 - `GET /api/channels`
 - `GET /api/messages?channel=&since=&limit=`
