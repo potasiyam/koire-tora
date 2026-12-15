@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest-data-*/
+.testlibs/
+
+# virtualenv
+.venv/
+
+# local state: board database, bearer token, logs
+data/
+*.log
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
