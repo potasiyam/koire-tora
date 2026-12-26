@@ -339,7 +339,7 @@ def test_wait_stops_on_unavailable_board_without_waiting_for_timeout():
         url = f"http://127.0.0.1:{sock.getsockname()[1]}"
     result = subprocess.run(
         [sys.executable, str(ROOT / "cli.py"), "wait", "--channel", CHANNEL,
-         "--ref", "1", "--author", "B", "--status", "ACK", "--timeout", "30"],
+         "--ref", "1", "--author", "B", "--status", "ACK", "--to", "parent", "--timeout", "30"],
         env=dict(os.environ, MSGBOARD_URL=url, MSGBOARD_TOKEN="local-test"),
         cwd=ROOT, capture_output=True, text=True, timeout=5,
     )
@@ -385,7 +385,7 @@ def test_wait_reply_drains_pages_then_backs_off(monkeypatch):
         sleeps.append(seconds)
         elapsed += seconds
 
-    reply = {"id": 51, "author": "B", "status": "ACK", "refs": ["1"]}
+    reply = {"id": 51, "author": "B", "status": "ACK", "refs": ["1"], "tags": ["to:parent"]}
 
     async def read(channel, since, limit, timeout_s):
         calls.append((channel, since, limit, timeout_s))
@@ -395,7 +395,8 @@ def test_wait_reply_drains_pages_then_backs_off(monkeypatch):
 
     monkeypatch.setattr(board_client.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(board_client.asyncio, "sleep", sleep)
-    assert asyncio.run(board_client.wait_reply(read, "c", "1", "B", {"ACK"}, 0, 20)) == reply
+    assert asyncio.run(board_client.wait_reply(
+        read, "c", "1", "B", {"ACK"}, 0, 20, recipient="parent")) == reply
     assert sleeps == [1, 2, 4, 8]
     assert calls[:2] == [("c", 0, 50, 20), ("c", 50, 50, 20)]
     assert calls[-1] == ("c", 50, 50, 5)
@@ -421,7 +422,64 @@ def test_wait_reply_respects_deadline_and_board_errors(monkeypatch):
 
     monkeypatch.setattr(board_client.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(board_client.asyncio, "sleep", sleep)
-    assert asyncio.run(board_client.wait_reply(offline, "c", "1", "B", {"ACK"}, 0, 5)) == error
+    assert asyncio.run(board_client.wait_reply(
+        offline, "c", "1", "B", {"ACK"}, 0, 5, recipient="parent")) == error
     assert elapsed == 0
-    assert asyncio.run(board_client.wait_reply(empty, "c", "1", "B", {"ACK"}, 0, 2.5)) is None
+    assert asyncio.run(board_client.wait_reply(
+        empty, "c", "1", "B", {"ACK"}, 0, 2.5, recipient="parent")) is None
     assert elapsed == 2.5
+
+
+def test_direct_wait_skips_a_relay_and_wrong_recipient_then_accepts_the_ack():
+    import board_client
+
+    relay = {"id": 2, "author": "blue", "status": "ACK", "refs": ["17"],
+             "tags": ["to:other", "via:relay", "for:green"]}
+    wrong = {"id": 3, "author": "blue", "status": "ACK", "refs": ["17"], "tags": ["to:other"]}
+    valid = {"id": 4, "author": "blue", "status": "ACK", "refs": ["17"], "tags": ["to:parent"]}
+
+    async def read(channel, since, limit, timeout_s):
+        return [relay, wrong, valid]
+
+    assert asyncio.run(board_client.wait_reply(
+        read, "demo", "17", "blue", {"ACK"}, 0, 5, recipient="parent")) == valid
+    assert asyncio.run(board_client.wait_reply(
+        read, "demo", "17", "blue", {"ACK"}, 0, 5, observe=True)) == wrong
+
+
+def test_distinct_reply_keys_store_both_acks_and_retries_replay(routes):
+    def post(ref):
+        return routes.request("/api/messages", {
+            "channel": CHANNEL, "author": "parent", "body": f"received {ref}",
+            "tags": ["to:blue", "task:check"], "refs": [str(ref)], "status": "ACK",
+            "client_ref": f"{CHANNEL}:check:receive:{ref}",
+        })
+
+    first, second = post(19), post(20)
+    assert first["id"] != second["id"]
+    assert post(19) == first and post(20) == second
+    stored = [row for row in routes.request("/api/messages") if row["author"] == "parent"]
+    assert [row["id"] for row in stored] == [first["id"], second["id"]]
+
+
+def test_handoff_index_retains_unresolved_rows_only():
+    import board_client
+
+    index = board_client.handoff_index()
+    for number in range(1, 501):
+        board_client.note_handoff(index, {
+            "id": number, "author": "other", "status": None, "refs": [],
+            "tags": ["to:other"], "body": "x" * 2000,
+        }, "A")
+    board_client.note_handoff(index, {
+        "id": 501, "author": "parent", "status": None, "refs": [], "tags": ["to:A"], "body": "assign",
+    }, "A")
+    assert list(index["open"]) == ["501"]
+    board_client.note_handoff(index, {
+        "id": 502, "author": "A", "status": "ACK", "refs": ["501"], "tags": ["to:parent"],
+    }, "A")
+    board_client.note_handoff(index, {
+        "id": 503, "author": "A", "status": "DONE", "refs": ["501"], "tags": ["to:parent"],
+    }, "A")
+    assert index["open"] == {}
+    assert index["replies"] == {"501": {"ACK", "DONE"}}

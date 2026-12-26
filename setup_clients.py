@@ -258,6 +258,7 @@ def main(argv=None):
     parser.add_argument("--client", choices=CLIENTS)
     parser.add_argument("--home", type=Path)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--overwrite-skill", action="store_true")
     args = parser.parse_args(argv)
     home = args.home if args.home is not None else Path.home()
     if args.client is None:
@@ -317,9 +318,14 @@ def main(argv=None):
         content = _skill_content(entry)
         skill_exists = skill.exists() or skill.is_symlink()
         if install:
-            change_skill = not skill_exists or skill.read_bytes() != content
-            if change_skill:
-                print(f"{'replace differing' if skill_exists else 'install'} skill at {skill}")
+            customized = skill_exists and skill.read_bytes() != content
+            change_skill = not skill_exists or (customized and args.overwrite_skill)
+            if not skill_exists:
+                print(f"install skill at {skill}")
+            elif customized and args.overwrite_skill:
+                print(f"replace differing skill at {skill}")
+            elif customized:
+                print(f"keep customized skill at {skill}; pass --overwrite-skill to replace it")
         else:
             owned = skill_exists and skill.read_bytes() == content
             change_skill = owned and (client == "claude" or not _shared_needed(home, client))

@@ -25,10 +25,10 @@ def setup(monkeypatch):
     return setup_clients
 
 
-def invoke(setup, home, action, client=None, *, apply=True):
+def invoke(setup, home, action, client=None, *, apply=True, extra=()):
     return setup.main([
         action, "--home", str(home), *(["--client", client] if client else []),
-        *(["--apply"] if apply else []),
+        *(["--apply"] if apply else []), *extra,
     ])
 
 
@@ -212,9 +212,12 @@ def test_preview_reports_different_existing_skill(setup, tmp_path, capsys):
     skill.parent.mkdir(parents=True)
     skill.write_bytes(b"old skill")
     assert invoke(setup, tmp_path, "install", "cursor", apply=False) == 0
-    assert "replace" in capsys.readouterr().out.lower()
+    assert "keep customized" in capsys.readouterr().out.lower()
     assert skill.read_bytes() == b"old skill"
     assert not (tmp_path / ".cursor").exists()
+    assert invoke(setup, tmp_path, "install", "cursor", extra=("--overwrite-skill",)) == 0
+    assert skill.read_bytes() != b"old skill"
+    assert b"cli.py" in skill.read_bytes()
 
 
 def test_preview_matches_the_entry_install_writes(setup, tmp_path, capsys):

@@ -83,7 +83,7 @@ def test_cli_uses_only_standard_library_and_imports_without_requests():
 
 
 def test_cli_wait_exit_codes_and_timeout_bound(cli, monkeypatch, capsys):
-    args = ["wait", "--channel", "c", "--ref", "1", "--author", "A", "--status", "ACK"]
+    args = ["wait", "--channel", "c", "--ref", "1", "--author", "A", "--status", "ACK", "--to", "parent"]
     monkeypatch.setattr(cli, "_call", lambda *args, **kwargs: "[]")
     assert cli.main([*args, "--timeout", "0.05"]) == 3
     assert json.loads(capsys.readouterr().out)["error"] == "timeout"
@@ -151,3 +151,29 @@ def test_pending_reads_an_entire_channel_and_leaves_resolved_work_out(cli, monke
     assert [row["id"] for row in json.loads(capsys.readouterr().out)] == [1, 2, 8]
     assert requests == [("GET", "/api/messages?since=0&limit=50&channel=c", None),
                         ("GET", "/api/messages?since=50&limit=50&channel=c", None)]
+
+
+def test_pending_pages_a_long_channel_without_returning_noise(cli, monkeypatch, capsys):
+    def row(number):
+        return {"id": number, "author": "other", "status": None, "refs": [],
+                "tags": ["to:other"], "body": "x" * 4000}
+
+    rows = [row(number) for number in range(1, 151)]
+    rows.append({"id": 151, "author": "parent", "status": None, "refs": [],
+                 "tags": ["to:A"], "body": "assign"})
+    requests = []
+
+    def call(method, path, body=None, **options):
+        requests.append(path)
+        since = int(path.split("since=")[1].split("&")[0])
+        return json.dumps(rows[since:since + 50])
+
+    monkeypatch.setattr(cli, "_call", call)
+    assert cli.main(["pending", "--channel", "c", "--agent", "A"]) == 0
+    assert [item["id"] for item in json.loads(capsys.readouterr().out)] == [151]
+    assert requests == [
+        "/api/messages?since=0&limit=50&channel=c",
+        "/api/messages?since=50&limit=50&channel=c",
+        "/api/messages?since=100&limit=50&channel=c",
+        "/api/messages?since=150&limit=50&channel=c",
+    ]

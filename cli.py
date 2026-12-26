@@ -9,7 +9,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from board_client import _call, _token, open_handoffs, poll_messages, wait_reply
+from board_client import _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_reply
 
 STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
 
@@ -66,6 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("--status", choices=STATUSES, required=True, action="append")
     wait.add_argument("--since", type=int, default=0)
     wait.add_argument("--timeout", type=_wait_timeout, default=60)
+    audience = wait.add_mutually_exclusive_group(required=True)
+    audience.add_argument("--to", help="recipient a direct reply must name")
+    audience.add_argument("--observe", action="store_true",
+                          help="accept a peer reply addressed to someone else")
 
     pending = commands.add_parser("pending")
     pending.add_argument("--channel", required=True)
@@ -123,15 +127,16 @@ async def _read(channel, since, limit, timeout_s):
 
 
 def _pending(channel, agent):
-    messages = []
+    index = handoff_index()
     since = 0
     while True:
         page = json.loads(_call("GET", _messages_path(channel, since, 50)))
         if isinstance(page, dict) and "error" in page:
             return page
-        messages.extend(page)
+        for row in page:
+            note_handoff(index, row, agent)
         if len(page) < 50:
-            return open_handoffs(messages, agent)
+            return open_from_index(index)
         since = page[-1]["id"]
 
 
@@ -294,8 +299,10 @@ def main(argv=None) -> int:
         print(json.dumps(result))
         return code
     if args.command == "wait":
-        result = asyncio.run(wait_reply(_read, args.channel, args.ref, args.author, args.status,
-                                        args.since, args.timeout))
+        result = asyncio.run(wait_reply(
+            _read, args.channel, args.ref, args.author, args.status, args.since, args.timeout,
+            recipient=args.to, observe=args.observe,
+        ))
         if result is None:
             print(json.dumps({"error": "timeout"}))
             return 3

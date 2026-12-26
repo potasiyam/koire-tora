@@ -47,9 +47,10 @@ class Participant:
                 await asyncio.sleep(min(0.1, remaining))
         raise RuntimeError(f"no assignment to {self.agent}")
 
-    async def reply(self, target, author, status):
+    async def reply(self, target, author, status, *, observe=False):
         row = await wait_reply(self.read, self.channel, str(target), author, {status},
-                               target, self.timeout)
+                               target, self.timeout, recipient=None if observe else self.agent,
+                               observe=observe)
         if row is None:
             raise RuntimeError(f"missing {status} from {author} for {target}")
         if "error" in row:
@@ -61,7 +62,7 @@ class Participant:
             "channel": self.channel, "author": self.agent, "body": body,
             "tags": [f"to:{recipient}", "task:round-trip"],
             "refs": [str(ref) for ref in refs], "status": status,
-            "client_ref": f"{self.channel}:round-trip:{step}",
+            "client_ref": f"{self.channel}:round-trip:{step}:{refs[0] if refs else recipient}",
         }, self.timeout)
         if "error" in row:
             raise RuntimeError(row)
@@ -92,8 +93,8 @@ class Participant:
             json.dumps({"value": digest(data["value"]), "reply_to": parent}), refs=[original],
         )
         await self.reply(forwarded, recipient, "ACK")
-        result = await self.reply(forwarded, recipient, "DONE")
-        await self.reply(result["id"], parent, "ACK")
+        result = await self.reply(forwarded, recipient, "DONE", observe=True)
+        await self.reply(result["id"], parent, "ACK", observe=True)
         done = await self.post(parent, "done-a", "delegated work complete", "DONE", [original])
         await self.reply(done, parent, "ACK")
 

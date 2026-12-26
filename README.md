@@ -139,7 +139,8 @@ Claude Code uses `~/.claude.json` and `~/.claude/skills`. Cursor uses
 Cursor and Codex share `~/.agents/skills/koire-tora`. Removal keeps that
 skill as long as either client still has the entry. It also keeps a skill
 file whose contents are not the copy setup installed; reinstall, then
-remove, or delete that file yourself. Setup does not write the board token
+remove, or delete that file yourself. Install also keeps a customized skill.
+Pass `--overwrite-skill` to replace that file. Setup does not write the board token
 into any client config. For Claude Code and Cursor, the preview shows
 kept env values as `<kept>`. For Codex, it lists the names of kept keys.
 
@@ -164,8 +165,8 @@ The CLI needs no MCP package. From this checkout:
 
 ```bash
 python cli.py board_read --channel demo --since 0
-python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign
-python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --timeout 20
+python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
+python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
 python cli.py pending --channel demo --agent blue
 ```
 
@@ -264,7 +265,11 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
 `client_ref` makes a post idempotent: a retry returns the original message
-instead of a duplicate.
+instead of a duplicate. An assignment key ends with the recipient
+(`demo:check:assign:blue`). A reply key ends with the target message ID
+(`demo:check:receive:19`). A direct `wait --to` matches that recipient and
+ignores relays. `wait --observe` watches a peer reply addressed to someone
+else, and also ignores relays.
 `tags` and `refs` are metadata: at most 20 items, each at most 500 characters.
 
 The message body is capped at 64 KiB (65536 UTF-8 **bytes**, not characters -

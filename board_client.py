@@ -78,32 +78,63 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float):
         delay = min(delay * 2, 8)
 
 
+def _is_direct_reply(message, ref, author, statuses, recipient, observe):
+    tags = message.get("tags", [])
+    if (message.get("author") != author or message.get("status") not in statuses
+            or ref not in message.get("refs", []) or "via:relay" in tags):
+        return False
+    return observe or f"to:{recipient}" in tags
+
+
 async def wait_reply(read, channel: str, ref: str, author: str, statuses: Collection[str],
-                     since: int, timeout_s: float) -> dict | None:
-    """Poll an async, decoded read(channel, since, limit, timeout_s); None means timeout."""
+                     since: int, timeout_s: float, *, recipient: str | None = None,
+                     observe: bool = False) -> dict | None:
+    """Poll an async, decoded read(channel, since, limit, timeout_s); None means timeout.
+
+    A direct wait matches ``to:<recipient>`` and ignores relays. ``observe`` watches a
+    peer reply addressed to someone else, and still ignores relays.
+    """
     async for message in poll_messages(read, channel, since, timeout_s):
-        if "error" in message or (message["author"] == author and message["status"] in statuses
-                                  and ref in message["refs"]):
+        if "error" in message or _is_direct_reply(message, ref, author, statuses, recipient, observe):
             return message
     return None
 
 
-def open_handoffs(messages: list[dict], agent: str) -> list[dict]:
-    replies: dict[str, set[str]] = {}
-    for row in messages:
-        if row["author"] == agent and row["status"] and "via:relay" not in row["tags"]:
-            for ref in row["refs"]:
-                replies.setdefault(ref, set()).add(row["status"])
+_TERMINAL = {"DONE", "BLOCKED", "NEEDS_HUMAN", "NACK"}
 
-    pending = []
-    terminal = {"DONE", "BLOCKED", "NEEDS_HUMAN", "NACK"}
+
+def handoff_index():
+    return {"replies": {}, "open": {}}
+
+
+def _is_open(row, replies):
+    statuses = replies.get(str(row["id"]), set())
+    if row["status"] is None and "NACK" not in statuses:
+        return "ACK" not in statuses or not (statuses & _TERMINAL)
+    return row["status"] == "DONE" and "ACK" not in statuses
+
+
+def note_handoff(index, row, agent):
+    """Keep reply statuses and unresolved messages addressed to ``agent``."""
+    if row["author"] == agent and row["status"] and "via:relay" not in row["tags"]:
+        for ref in row["refs"]:
+            index["replies"].setdefault(ref, set()).add(row["status"])
+            if ref in index["open"] and not _is_open(index["open"][ref], index["replies"]):
+                del index["open"][ref]
+    if f"to:{agent}" in row["tags"] and "kind:probe" not in row["tags"]:
+        key = str(row["id"])
+        if _is_open(row, index["replies"]):
+            index["open"][key] = row
+        else:
+            index["open"].pop(key, None)
+
+
+def open_from_index(index) -> list[dict]:
+    return [index["open"][key] for key in sorted(index["open"], key=int)]
+
+
+def open_handoffs(messages: list[dict], agent: str) -> list[dict]:
+    index = handoff_index()
     for row in messages:
-        if f"to:{agent}" not in row["tags"] or "kind:probe" in row["tags"]:
-            continue
-        statuses = replies.get(str(row["id"]), set())
-        if row["status"] is None and "NACK" not in statuses:
-            if "ACK" not in statuses or not (statuses & terminal):
-                pending.append(row)
-        elif row["status"] == "DONE" and "ACK" not in statuses:
-            pending.append(row)
-    return pending
+        note_handoff(index, row, agent)
+    return open_from_index(index)
