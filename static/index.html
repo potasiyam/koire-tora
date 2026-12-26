@@ -42,11 +42,15 @@
   }
   #channels .ch:hover { background: var(--panel2); color: var(--text); }
   #channels .ch.active { background: var(--panel2); color: var(--accent); border-color: var(--line); }
-  #channels .ch .n { color: var(--dim); font-size: 11px; }
   #channels .hint { color: var(--dim); font-size: 11px; padding: 6px 8px; }
 
+  #history { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 10px; background:var(--panel); }
+  #range { margin-right:auto; color:var(--text); font-size:12px; }
+  #history button:disabled { opacity:.5; cursor:default; }
+  .status, .absent { color:var(--warn); }
+  .msg .meta { overflow-wrap:anywhere; }
   /* feed */
-  #feed-wrap { display: grid; grid-template-rows: 1fr auto; min-height: 0; }
+  #feed-wrap { display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; min-width: 0; }
   #feed { overflow-y: auto; padding: 8px 12px; }
   .msg { padding: 3px 0 5px; border-bottom: 1px dashed #1a202c; }
   .msg .meta { color: var(--dim); font-size: 11px; display: flex; gap: 8px; flex-wrap: wrap; }
@@ -172,6 +176,12 @@
   <nav id="channels"><div class="hint">loading channels…</div></nav>
 
   <section id="feed-wrap">
+    <div id="history">
+      <span id="range">Live · 7 days</span>
+      <button id="older" disabled>Archive</button>
+      <button id="newer" hidden>Newer</button>
+      <button id="live" hidden>Live</button>
+    </div>
     <div id="feed"><div class="empty">no messages yet</div></div>
     <form id="post-form" autocomplete="off">
       <div class="row">
@@ -214,13 +224,15 @@
 <script>
 const TOKEN = "__MSGBOARD_TOKEN__";
 const $ = (id) => document.getElementById(id);
-const state = { channel: null, lastId: 0, timer: null };
+const state = { channel: null, pages: [], cursor: null, first: null, delay: 2000 };
+let timer, running = false, queued = false, channelsDue = 0;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 async function api(path, opts = {}) {
   const res = await fetch(path, {
+    signal: AbortSignal.timeout(15000),
     ...opts,
     headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json', ...(opts.headers || {}) },
   });
@@ -228,7 +240,10 @@ async function api(path, opts = {}) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
   if (!res.ok) {
-    const err = new Error(data && data.detail ? data.detail : res.status + ' ' + res.statusText);
+    const message = data?.remaining_ttl != null
+      ? `Held by ${data.holder} · expires in ${fmtAge(data.remaining_ttl)}`
+      : data?.detail || res.status + ' ' + res.statusText;
+    const err = new Error(message);
     err.status = res.status;
     throw err;
   }
@@ -242,7 +257,7 @@ function flash(msg, cls = '') {
 }
 function setConn(on) {
   const el = $('conn');
-  el.textContent = on ? 'live · 2s' : 'offline';
+  el.textContent = on ? 'connected' : 'offline';
   el.className = on ? 'on' : 'off';
 }
 function fmtAge(seconds) {
@@ -253,12 +268,12 @@ function fmtAge(seconds) {
 }
 
 async function loadChannels() {
-  const channels = await api('/api/channels');
+  const channels = await api('/api/channels?compact=true');
   const nav = $('channels');
   nav.innerHTML = '';
   const all = document.createElement('div');
   all.className = 'ch' + (state.channel === null ? ' active' : '');
-  all.innerHTML = '<span># all</span><span class="n"></span>';
+  all.innerHTML = '<span># all</span>';
   all.onclick = () => selectChannel(null);
   nav.appendChild(all);
   const dl = $('channel-list');
@@ -266,7 +281,7 @@ async function loadChannels() {
   for (const c of channels) {
     const row = document.createElement('div');
     row.className = 'ch' + (state.channel === c.name ? ' active' : '');
-    row.innerHTML = `<span># ${esc(c.name)}</span><span class="n">${c.message_count}</span>`;
+    row.innerHTML = `<span># ${esc(c.name)}</span>`;
     row.onclick = () => selectChannel(c.name);
     nav.appendChild(row);
     const opt = document.createElement('option');
@@ -278,31 +293,43 @@ async function loadChannels() {
 function selectChannel(name) {
   if (state.channel === name) return;
   state.channel = name;
-  state.lastId = 0;
-  $('feed').innerHTML = '';
-  loadChannels().catch(() => {});
-  pollMessages().catch(() => {});
+  channelsDue = 0;
+  openPage([]);
 }
 
-async function loadPresence() {
-  const list = await api('/api/presence');
-  $('presence').innerHTML = list.length
-    ? 'presence: ' + list.map((p) => `<b>${esc(p.agent)}</b> ${esc(p.status)} <span style="color:#556">(${fmtAge(p.expires_in)})</span>`).join(' · ')
+function openPage(pages) {
+  state.pages = pages;
+  state.cursor = state.first = null;
+  $('feed').textContent = 'Loading…';
+  $('range').textContent = pages.length ? 'Archive' : 'Live · 7 days';
+  $('older').disabled = true;
+  $('older').textContent = pages.length ? 'Older' : 'Archive';
+  $('newer').hidden = pages.length < 2;
+  $('live').hidden = !pages.length;
+  $('live').textContent = 'Live';
+  requestRefresh();
+}
+$('older').onclick = () => openPage([...state.pages, state.archiveFromHead ? null : state.first]);
+$('newer').onclick = () => openPage(state.pages.slice(0, -1));
+$('live').onclick = () => openPage([]);
+
+function renderAgents(presence, claims) {
+  $('presence').innerHTML = presence.length
+    ? 'presence: ' + presence.map((p) => `<b>${esc(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`).join(' · ')
     : 'presence: none';
-}
-
-async function loadClaims() {
-  const list = await api('/api/claims');
+  const active = new Set(presence.map(p => p.agent));
+  const list = claims.filter(c => c.live);
   const box = $('claims');
   if (!list.length) { box.innerHTML = '<div class="hint" style="color:#7d8798;font-size:11px">no claims</div>'; return; }
   box.innerHTML = '';
   for (const c of list) {
     const el = document.createElement('div');
-    el.className = 'claim' + (c.live ? '' : ' expired');
+    el.className = 'claim';
     el.innerHTML = `
       <div class="top"><span class="name">${esc(c.name)}</span>
         <button class="small danger" data-name="${esc(c.name)}" data-owner="${esc(c.owner)}">release</button></div>
-      <div><span class="owner">${esc(c.owner)}</span> <span class="exp">${c.live ? 'expires in ' + fmtAge(c.expires_in) : 'expired'}</span></div>
+      <div><span class="owner">${esc(c.owner)}</span> <span class="exp">expires in ${fmtAge(c.expires_in)}</span></div>
+      ${active.has(c.owner) ? '' : '<span class="absent">No active presence</span>'}
       ${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}`;
     box.appendChild(el);
   }
@@ -310,41 +337,92 @@ async function loadClaims() {
     b.onclick = async () => {
       try {
         await api(`/api/claims/${encodeURIComponent(b.dataset.name)}?owner=${encodeURIComponent(b.dataset.owner)}`, { method: 'DELETE' });
-        await loadClaims();
+        requestRefresh();
       } catch (e) { flash(e.message, 'err'); }
     };
   });
 }
 
 async function pollMessages() {
-  const params = new URLSearchParams({ since: String(state.lastId), limit: '200' });
-  if (state.channel) params.set('channel', state.channel);
-  const msgs = await api('/api/messages?' + params.toString());
-  setConn(true);
+  const { pages, channel, cursor } = state;
+  const archive = pages.length > 0;
+  if (cursor !== null && (archive || !$('live').hidden)) return false;
+  const params = new URLSearchParams({ limit: '50' });
+  if (channel) params.set('channel', channel);
+  if (archive) params.set('archive', 'true');
+  if (archive && pages.at(-1)) params.set('before', pages.at(-1));
   const feed = $('feed');
-  if (msgs.length && state.lastId === 0 && !state.channel) feed.innerHTML = '';
+  let msgs;
+  const oldest = feed.firstElementChild?.dataset.created;
+  const agedOut = oldest && Date.now() - Date.parse(oldest) >= 7 * 86400000;
+  if (cursor === null || agedOut) {
+    const page = await api('/api/history?' + params);
+    if (pages !== state.pages) return false;
+    msgs = page.messages;
+    state.cursor = page.latest_id;
+    state.first = msgs[0]?.id ?? null;
+    state.archiveFromHead = page.archive_from_head;
+    $('older').disabled = !page.has_more;
+    feed.innerHTML = msgs.length ? '' : '<div class="empty">No messages in this view</div>';
+  } else {
+    params.set('since', cursor);
+    msgs = await api('/api/messages?' + params);
+    if (pages !== state.pages || !msgs.length) return false;
+    if (feed.scrollHeight - feed.clientHeight - feed.scrollTop > 30) {
+      $('live').hidden = false;
+      $('live').textContent = 'Jump to latest';
+      return false;
+    }
+    feed.querySelector('.empty')?.remove();
+    state.cursor = msgs.at(-1).id;
+    state.first ??= msgs[0].id;
+    $('live').hidden = true;
+  }
   for (const m of msgs) {
     const el = document.createElement('div');
     el.className = 'msg';
     el.innerHTML = `
       <div class="meta"><span class="id">#${m.id}</span><span class="chan">#${esc(m.channel)}</span>
         <span class="author">${esc(m.author)}</span><span>${esc(m.created_at)}</span>
+        ${m.status ? `<strong class="status">${esc(m.status)}</strong>` : ''}
         ${m.tags.map((t) => `<span class="tag">[${esc(t)}]</span>`).join('')}</div>
       <div class="body">${esc(m.body)}</div>`;
     feed.appendChild(el);
-    state.lastId = Math.max(state.lastId, m.id);
+    el.dataset.id = m.id;
+    el.dataset.created = m.created_at;
   }
-  while (feed.childNodes.length > 400) feed.removeChild(feed.firstChild);
-  if (msgs.length) feed.scrollTop = feed.scrollHeight;
-  if (!$('feed').childNodes.length) feed.innerHTML = '<div class="empty">no messages yet</div>';
+  while (feed.childElementCount > 50) {
+    feed.firstElementChild.remove();
+    state.first = Number(feed.firstElementChild.dataset.id);
+    $('older').disabled = false;
+  }
+  if (!archive) feed.scrollTop = feed.scrollHeight;
+  return msgs.length > 0;
+}
+
+function requestRefresh() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  if (running) { queued = true; return; }
+  refreshAll();
 }
 
 async function refreshAll() {
-  try {
-    await Promise.all([pollMessages(), loadPresence(), loadClaims()]);
-  } catch (e) {
-    setConn(false);
+  running = true;
+  queued = false;
+  const tasks = [pollMessages(), api('/api/presence'), api('/api/claims')];
+  if (Date.now() >= channelsDue) tasks.push(loadChannels());
+  const results = await Promise.allSettled(tasks);
+  const [messages, presence, claims, channels] = results;
+  if (channels?.status === 'fulfilled' && !queued) channelsDue = Date.now() + 30000;
+  if (presence.status === 'fulfilled' && claims.status === 'fulfilled') {
+    renderAgents(presence.value, claims.value);
   }
+  const ok = results.every(r => r.status === 'fulfilled');
+  setConn(ok);
+  state.delay = ok && messages.value ? 2000 : Math.min(state.delay * 2, ok ? 10000 : 30000);
+  running = false;
+  if (!document.hidden) timer = setTimeout(requestRefresh, queued ? 0 : state.delay);
 }
 
 $('post-form').onsubmit = async (ev) => {
@@ -363,7 +441,8 @@ $('post-form').onsubmit = async (ev) => {
     });
     $('body').value = '';
     flash('posted', 'ok');
-    await Promise.all([pollMessages(), loadChannels()]);
+    channelsDue = 0;
+    openPage([]);
   } catch (e) { flash(e.message, 'err'); }
 };
 $('body').addEventListener('keydown', (ev) => {
@@ -384,7 +463,7 @@ $('claim-form').onsubmit = async (ev) => {
     });
     flash('claim acquired', 'ok');
     $('claim-note').value = '';
-    await loadClaims();
+    requestRefresh();
   } catch (e) { flash(e.message, 'err'); }
 };
 
@@ -396,9 +475,14 @@ const syncAcquire = () => { if (window.innerWidth > 600) acquireDetails.open = t
 syncAcquire();
 window.addEventListener('resize', syncAcquire);
 
-loadChannels().catch(() => {});
-refreshAll();
-state.timer = setInterval(refreshAll, 2000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !state.pages.length && $('live').hidden) {
+    const feed = $('feed');
+    if (feed.scrollHeight - feed.clientHeight - feed.scrollTop <= 30) state.cursor = null;
+  }
+  requestRefresh();
+});
+requestRefresh();
 </script>
 </body>
 </html>
