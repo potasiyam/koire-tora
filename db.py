@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +17,13 @@ class ClaimConflict(Exception):
     """A live claim is held by another owner."""
 
     def __init__(
-        self, message: str, claim: str | None = None, holder: str | None = None
+        self, message: str, claim: str | None = None, holder: str | None = None,
+        remaining_ttl: float | None = None,
     ) -> None:
         super().__init__(message)
         self.claim = claim
         self.holder = holder
+        self.remaining_ttl = remaining_ttl
 
 
 class ClaimNotFound(Exception):
@@ -246,6 +248,33 @@ def list_messages(
     return [_message_row(r) for r in conn.execute(sql, params)]
 
 
+def list_history(
+    conn: sqlite3.Connection, channel: str | None = None,
+    before: int | None = None, limit: int = 50, archive: bool = False,
+) -> dict[str, Any]:
+    channel_clause = " WHERE channel = ?" if channel else ""
+    channel_args: list[Any] = [channel] if channel else []
+    head = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM messages" + channel_clause, channel_args
+    ).fetchone()[0]
+    upper = min(head, before - 1) if before is not None else head
+    sql = "SELECT * FROM messages WHERE id <= ?"
+    if channel:
+        sql += " AND channel = ?"
+    rows = conn.execute(
+        sql + " ORDER BY id DESC LIMIT ?", [upper, *channel_args, limit + 1]
+    ).fetchall()
+    page = rows[:limit]
+    if not archive:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        page = [r for r in page if datetime.fromisoformat(r["created_at"]) >= cutoff]
+    return {
+        "messages": [_message_row(r) for r in reversed(page)],
+        "has_more": len(rows) > len(page),
+        "latest_id": head,
+    }
+
+
 def list_channels(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
@@ -256,6 +285,10 @@ def list_channels(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         """
     )
     return [dict(r) for r in rows]
+
+
+def list_channel_names(conn: sqlite3.Connection) -> list[dict[str, str]]:
+    return [dict(r) for r in conn.execute("SELECT name FROM channels ORDER BY name")]
 
 
 # --------------------------------------------------------------------------
@@ -371,6 +404,7 @@ def acquire_claim(
                 f"claim {name!r} is held by {row['owner']!r} until {row['expires_at']:.0f}",
                 claim=name,
                 holder=row["owner"],
+                remaining_ttl=max(0.0, round(row["expires_at"] - now, 3)),
             )
         same_owner = row is not None and row["owner"] == owner
         if row is not None and row["expires_at"] <= now and not same_owner:

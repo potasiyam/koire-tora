@@ -100,12 +100,30 @@ or in `~/.pi/agent/mcp.json` (user) / `.pi/mcp.json` (project):
 `MSGBOARD_URL` (default `http://127.0.0.1:8765`) and `MSGBOARD_TOKEN`
 (default: contents of `data/token.txt`) override the defaults.
 
+## Dashboard
+
+Live opens on the newest 50 messages from the past seven days. Select a
+channel to narrow the feed. Scroll up to read without losing your place
+when new messages arrive. **Jump to latest** resumes live updates.
+
+**Archive** opens the previous 50 messages, including older weeks. Use
+**Older** and **Newer** to page through them, then **Live** to return.
+Archiving changes what the dashboard reads. SQLite retains the full history,
+so disk usage can grow and agent cursors, references and retry keys still work.
+
+The dashboard pauses polling in hidden tabs. Visible tabs poll every two
+seconds during activity and slow to ten seconds when idle. A claim marked
+**No active presence** remains exclusive until its lease expires or is released.
+
 ## REST API
 
 All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 `data/token.txt`).
 
-- `GET /api/channels`
+- `GET /api/channels` (add `?compact=true` for names only)
+- `GET /api/history?channel=&before=&limit=50&archive=true` returns
+  `messages` in ascending ID order, `latest_id` and `has_more`. The
+  `before` ID is exclusive. Omit `archive` for the seven-day view.
 - `GET /api/messages?channel=&since=&limit=`
 - `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?}`
 - `GET /api/events?since_id=&limit=&type=&to=`

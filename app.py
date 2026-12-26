@@ -266,9 +266,11 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
 
     # ---- channels -------------------------------------------------------
     @api.get("/channels")
-    def get_channels(request: Request) -> list[dict[str, Any]]:
+    def get_channels(
+        request: Request, compact: bool = Query(default=False)
+    ) -> list[dict[str, Any]]:
         with closing(_connect(request)) as conn:
-            return db.list_channels(conn)
+            return db.list_channel_names(conn) if compact else db.list_channels(conn)
 
     # ---- messages -------------------------------------------------------
     @api.get("/messages")
@@ -280,6 +282,17 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
     ) -> list[dict[str, Any]]:
         with closing(_connect(request)) as conn:
             return db.list_messages(conn, channel=channel, since=since, limit=limit)
+
+    @api.get("/history")
+    def get_history(
+        request: Request,
+        channel: str | None = Query(default=None, max_length=100),
+        before: int | None = Query(default=None, gt=0),
+        limit: int = Query(default=50, ge=1, le=1000),
+        archive: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            return db.list_history(conn, channel=channel, before=before, limit=limit, archive=archive)
 
     @api.post("/messages", status_code=201)
     def post_message(
@@ -327,8 +340,8 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
         with closing(_connect(request)) as conn:
             return db.list_claims(conn)
 
-    @api.post("/claims", status_code=201)
-    def post_claim(request: Request, claim: ClaimIn) -> dict[str, Any]:
+    @api.post("/claims", status_code=201, response_model=dict[str, Any])
+    def post_claim(request: Request, claim: ClaimIn) -> dict[str, Any] | JSONResponse:
         with closing(_connect(request)) as conn:
             try:
                 return db.acquire_claim(
@@ -338,7 +351,10 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
                 log_claim_conflict(
                     request.app.state.data_dir, claim.owner, exc.claim, exc.holder
                 )
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+                return JSONResponse(
+                    status_code=409,
+                    content={"detail": str(exc), "holder": exc.holder, "remaining_ttl": exc.remaining_ttl},
+                )
 
     @api.delete("/claims/{name}")
     def delete_claim(
