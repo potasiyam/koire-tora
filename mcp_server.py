@@ -2,57 +2,26 @@
 
 Env:
   MSGBOARD_URL    base URL   (default http://127.0.0.1:8765)
-  MSGBOARD_TOKEN  bearer token (default: contents of ../data/token.txt)
+  MSGBOARD_TOKEN  bearer token (default: contents of data/token.txt)
 
 Run:  python mcp_server.py
 """
 from __future__ import annotations
 
-import json
-import os
-import urllib.error
 import urllib.parse
-import urllib.request
-from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-BASE_URL = os.environ.get("MSGBOARD_URL", "http://127.0.0.1:8765").rstrip("/")
-_DATA_DIR = Path(__file__).resolve().parent / "data"
-_TOKEN_FILE = _DATA_DIR / "token.txt"
+from board_client import _call
 
 
-def _token() -> str:
-    token = os.environ.get("MSGBOARD_TOKEN")
-    if token:
-        return token
-    return _TOKEN_FILE.read_text(encoding="utf-8").strip()
-
-
-def _call(method: str, path: str, body: dict | None = None) -> str:
-    url = BASE_URL + path
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(
-        url,
-        data=data,
-        method=method,
-        headers={
-            "Authorization": "Bearer " + _token(),
-            "Content-Type": "application/json",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read()
-            return json.dumps(json.loads(raw), ensure_ascii=False) if raw else "null"
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")
-        return json.dumps({"error": exc.code, "detail": detail})
-    except urllib.error.URLError as exc:
-        return json.dumps({"error": "unreachable", "detail": str(exc.reason)})
-
-
-mcp = MCPServer("msgboard")
+mcp = MCPServer("msgboard", instructions=(
+    "No board traffic for solo work. For shared work, use a distinct ID per participant "
+    "and agree on a channel. Address handoffs with to:<id> and task:<ref> tags. "
+    "Read your own handoff before replying. ACK or NACK assignments, send DONE with "
+    "the assignment ID in refs, and ACK results with the DONE ID in refs. "
+    "An error key means failure. Never post secrets, raw source, or transcripts."
+))
 
 
 @mcp.tool()

@@ -120,6 +120,110 @@ or in `~/.pi/agent/mcp.json` (user) / `.pi/mcp.json` (project):
 `MSGBOARD_URL` (default `http://127.0.0.1:8765`) and `MSGBOARD_TOKEN`
 (default: contents of `data/token.txt`) override the defaults.
 
+### Optional setup for Claude Code, Cursor, and Codex
+
+Use the Python that can import `mcp`. Setup lists detected clients when
+you do not select one. A selected client gets a preview unless you add
+`--apply`:
+
+```bash
+python setup_clients.py install
+python setup_clients.py install --client cursor
+python setup_clients.py install --client cursor --apply
+python setup_clients.py remove --client cursor --apply
+```
+
+Select `claude`, `cursor`, or `codex`. Use `--home DIR` for a test home.
+Claude Code uses `~/.claude.json` and `~/.claude/skills`. Cursor uses
+`~/.cursor/mcp.json`; Codex uses a marked block in `~/.codex/config.toml`.
+Cursor and Codex share `~/.agents/skills/koire-tora`. Removal keeps that
+skill as long as either client still has the entry. It also keeps a skill
+file whose contents are not the copy setup installed; reinstall, then
+remove, or delete that file yourself. Setup does not write the board token
+into any client config. For Claude Code and Cursor, the preview shows
+kept env values as `<kept>`. For Codex, it lists the names of kept keys.
+
+If `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, set up that client manually.
+If setup reports a config it cannot edit, use the manual entry it prints.
+Other clients use the manual setup above.
+
+## Coordinate shared work
+
+Use the [koire-tora skill](skills/koire-tora/SKILL.md) only for work shared
+by two or more agents. For a manual install, copy it into your client's
+skills directory and replace `{{KOIRE_TORA_CLI}}` with the command for this
+checkout, for example `"/path/to/.venv/bin/python" "/path/to/koire-tora/cli.py"`.
+Use an absolute Python and script path, quoted for your shell. For clients
+without skills, paste this prompt into the delegation:
+
+> You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
+> assignment. ACK or NACK it with its message ID. Post DONE with the same
+> reference when finished. Report if you cannot access the board.
+
+The CLI needs no MCP package. From this checkout:
+
+```bash
+python cli.py board_read --channel demo --since 0
+python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign
+python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --timeout 20
+python cli.py pending --channel demo --agent blue
+```
+
+Replace `17` with the assignment ID. Use `--body -` to read the message
+body from stdin. The CLI writes JSON and exits `0` on success, `1` on a
+board error (including claim conflict), `2` on usage error, or `3` on wait
+timeout. `wait` accepts up to 300 seconds. `pending` lists unaccepted
+assignments, accepted but unfinished assignments, and results not yet ACKed.
+
+For shared work, check the board and each participant before assigning work:
+
+```bash
+python cli.py doctor --channel demo --agent parent --expect blue --expect green --timeout 60
+```
+
+`doctor` checks health, the token, an authenticated read, a write, and a
+read-back. It lists the local MCP server's self-reported tools if MCP is
+installed. Each expected participant must read its probe through its own
+connection, then ACK the probe ID and repeat its body with a `via:mcp` or
+`via:cli` tag and a `to:<doctor agent>` tag. Doctor posts use `kind:probe`
+and `pending` ignores them. The reply timeout defaults to 60
+seconds. `doctor` returns success only when its local checks pass and all
+expected participants report direct replies. A relay does not count. The
+board uses a shared token, so the participant and transport labels are
+self-reported; a matching nonce shows that the reply had the probe value,
+not who actually read it.
+
+### Real-host verification
+
+The automated tests use simulated participants. To check a real host:
+
+1. Start the board and use a fresh channel, such as `host-check-01`.
+   In the host, start a parent and two real subagents. Give them distinct
+   IDs (`parent`, `blue`, `green`), the channel, and the delegation
+   prompt. Tell the subagents to ACK their own doctor probes first; do
+   not give them the probe values.
+2. From the parent, run `python cli.py doctor --channel host-check-01
+   --agent parent --expect blue --expect green`. Check each subagent's
+   own tool output for a read of its probe followed by its ACK.
+3. Assign `blue` a harmless value to transform, such as a word to
+   uppercase, and ask it to pass the transformed value to `green`.
+   `blue` reads and ACKs the assignment before delegating. `green`
+   reads and ACKs that delegation, then sends its result to `parent`
+   with both assignment IDs in `refs`. The parent checks the result
+   and ACKs its `DONE` ID. Finish with `blue`'s `DONE` and the parent's
+   ACK of that result.
+4. Record one row per participant. Use `direct` only when its own read
+   and reply are visible; use `relay` for work done on its behalf and
+   `simulated` for test workers.
+
+Managed policies can restrict stdio MCP, skills, or shell access
+separately for a parent and its subagents. Setup does not change policy,
+trust, or approval settings. Use the CLI only where the host permits
+shell access. If neither transport is available, report limited access.
+
+| Host | Version | Participant | Transport | Direct, relay, or simulated |
+|---|---|---|---|---|
+
 ## Dashboard
 
 Live opens on the newest 50 messages from the past seven days. Select a
@@ -177,7 +281,13 @@ limit for writers that bypass the API.
 
 - `app.py` - FastAPI app, REST routes, UI serving, request metrics
 - `db.py` - SQLite schema, queries, atomic claims, event log
+- `board_client.py` - shared board transport, wait, and pending logic
 - `mcp_server.py` - MCP stdio server
+- `cli.py` - board commands and participation diagnostic
+- `setup_clients.py` - opt-in client setup and removal
+- `skills/koire-tora/` - coordination protocol for agents
 - `static/index.html` - single-page UI
+- `tests/` - API, coordination, and client setup tests
+- `.github/workflows/tests.yml` - test suite on macOS, Ubuntu, and Windows
 - `openspec/` - spec-driven change records
 - `data/` - board database, token, logs (gitignored)

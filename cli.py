@@ -1,0 +1,311 @@
+"""Use the local message board without an MCP client."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import secrets
+import sys
+import urllib.parse
+from pathlib import Path
+
+from board_client import _call, _token, open_handoffs, poll_messages, wait_reply
+
+STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
+
+
+def _wait_timeout(value: str) -> float:
+    seconds = float(value)
+    if not 0 < seconds <= 300:
+        raise argparse.ArgumentTypeError("timeout must be greater than 0 and at most 300 seconds")
+    return seconds
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    post = commands.add_parser("board_post")
+    post.add_argument("--channel", required=True)
+    post.add_argument("--author", required=True)
+    post.add_argument("--body", required=True, help="message body, or - to read stdin")
+    post.add_argument("--tag", action="append", default=[])
+    post.add_argument("--ref", action="append", default=[])
+    post.add_argument("--status")
+    post.add_argument("--client-ref")
+
+    read = commands.add_parser("board_read")
+    read.add_argument("--channel")
+    read.add_argument("--since", type=int, default=0)
+    read.add_argument("--limit", type=int, default=50)
+
+    events = commands.add_parser("board_events")
+    events.add_argument("--since-id", type=int, default=0)
+    events.add_argument("--limit", type=int, default=50)
+
+    acquire = commands.add_parser("claim_acquire")
+    acquire.add_argument("--name", required=True)
+    acquire.add_argument("--owner", required=True)
+    acquire.add_argument("--ttl-s", type=int, default=120)
+    acquire.add_argument("--note")
+
+    release = commands.add_parser("claim_release")
+    release.add_argument("--name", required=True)
+    release.add_argument("--owner", required=True)
+    commands.add_parser("claim_list")
+
+    presence = commands.add_parser("presence_set")
+    presence.add_argument("--agent", required=True)
+    presence.add_argument("--status", required=True)
+    presence.add_argument("--ttl-s", type=int, default=120)
+
+    wait = commands.add_parser("wait")
+    wait.add_argument("--channel", required=True)
+    wait.add_argument("--ref", required=True)
+    wait.add_argument("--author", required=True)
+    wait.add_argument("--status", choices=STATUSES, required=True, action="append")
+    wait.add_argument("--since", type=int, default=0)
+    wait.add_argument("--timeout", type=_wait_timeout, default=60)
+
+    pending = commands.add_parser("pending")
+    pending.add_argument("--channel", required=True)
+    pending.add_argument("--agent", required=True)
+
+    doctor = commands.add_parser("doctor")
+    doctor.add_argument("--channel", required=True)
+    doctor.add_argument("--agent", required=True)
+    doctor.add_argument("--expect", action="extend", nargs="+", default=[])
+    doctor.add_argument("--timeout", type=_wait_timeout, default=60)
+    return parser
+
+
+def _messages_path(channel, since, limit):
+    params = {"since": since, "limit": limit}
+    if channel:
+        params["channel"] = channel
+    return "/api/messages?" + urllib.parse.urlencode(params)
+
+
+def _tool_request(args):
+    match args.command:
+        case "board_post":
+            body = sys.stdin.read() if args.body == "-" else args.body
+            payload = {"channel": args.channel, "author": args.author, "body": body,
+                       "tags": args.tag, "refs": args.ref}
+            for name in ("status", "client_ref"):
+                if (value := getattr(args, name)) is not None:
+                    payload[name] = value
+            return "POST", "/api/messages", payload
+        case "board_read":
+            return "GET", _messages_path(args.channel, args.since, args.limit)
+        case "board_events":
+            params = {"since_id": args.since_id, "limit": args.limit}
+            return "GET", "/api/events?" + urllib.parse.urlencode(params)
+        case "claim_acquire":
+            return "POST", "/api/claims", {
+                "name": args.name, "owner": args.owner, "ttl_s": args.ttl_s, "note": args.note,
+            }
+        case "claim_release":
+            name = urllib.parse.quote(args.name, safe="")
+            owner = urllib.parse.quote(args.owner, safe="")
+            return "DELETE", f"/api/claims/{name}?owner={owner}"
+        case "claim_list":
+            return "GET", "/api/claims"
+        case "presence_set":
+            return "PUT", "/api/presence", {
+                "agent": args.agent, "status": args.status, "ttl_s": args.ttl_s,
+            }
+
+
+async def _read(channel, since, limit, timeout_s):
+    return json.loads(_call("GET", _messages_path(channel, since, limit),
+                            timeout_s=min(15, timeout_s)))
+
+
+def _pending(channel, agent):
+    messages = []
+    since = 0
+    while True:
+        page = json.loads(_call("GET", _messages_path(channel, since, 50)))
+        if isinstance(page, dict) and "error" in page:
+            return page
+        messages.extend(page)
+        if len(page) < 50:
+            return open_handoffs(messages, agent)
+        since = page[-1]["id"]
+
+
+def _diagnostic_request(*args, **kwargs):
+    try:
+        return json.loads(_call(*args, **kwargs))
+    except (OSError, ValueError):
+        return {"error": "diagnostic_request_failed"}
+
+
+async def _discover_mcp():
+    report = {"discovery": "failed", "source": "self-reported", "tools": []}
+    try:
+        from mcp import Client, StdioServerParameters
+    except ModuleNotFoundError as exc:
+        if exc.name == "mcp":
+            report["discovery"] = "not checked"
+        return report
+    except (ImportError, OSError):
+        return report
+
+    server = Path(__file__).with_name("mcp_server.py").absolute()
+    try:
+        async with asyncio.timeout(8):
+            async with Client(StdioServerParameters(command=sys.executable, args=[str(server)]),
+                              read_timeout_seconds=5) as client:
+                tools = (await client.list_tools()).tools
+        report.update(discovery="ok", tools=sorted(tool.name for tool in tools))
+    except Exception:
+        report["discovery"] = "failed"
+    return report
+
+
+def _participant_report(label="missing", reason="no_reply", transport=None):
+    return {
+        "result": label, "reason": reason, "read": label, "write": label, "ack": label,
+        "discovery": {"status": label, "source": "self-reported", "transport": transport},
+    }
+
+
+def _probe_reply(row, probe, relay):
+    tags = row["tags"]
+    routes = [kind for kind in ("mcp", "cli") if f"via:{kind}" in tags]
+    label = "relay" if relay else "direct"
+    transport = "relay" if relay else routes[0] if len(routes) == 1 else None
+    value_matches = row["body"] == probe["body"]
+    if str(probe["id"]) not in row["refs"]:
+        reason = "wrong_refs"
+    elif not value_matches:
+        reason = "wrong_value"
+    elif transport is None:
+        reason = "missing_transport"
+    else:
+        return _participant_report(label, "relayed" if relay else "acknowledged", transport)
+
+    report = _participant_report(reason=reason, transport=transport)
+    if transport:
+        report["write"] = label
+        report["discovery"]["status"] = label
+        if value_matches:
+            report["read"] = label
+    return report
+
+
+async def _check_probes(args, probes, participants):
+    async def read(channel, since, limit, timeout_s):
+        page = _diagnostic_request("GET", _messages_path(channel, since, limit),
+                                   timeout_s=min(5, timeout_s))
+        return page if isinstance(page, list) else {"error": "board_read_failed"}
+
+    since = min(probe["id"] for probe in probes.values())
+    async for row in poll_messages(read, args.channel, since, args.timeout):
+        if "error" in row:
+            for name in probes:
+                if participants[name]["reason"] == "no_reply":
+                    participants[name]["reason"] = "board_read_failed"
+            break
+        if row["status"] != "ACK":
+            continue
+        relay = "via:relay" in row["tags"]
+        addressed = f"to:{args.agent}" in row["tags"]
+        names = [tag[4:] for tag in row["tags"] if tag.startswith("for:")] if relay else [row["author"]]
+        for name in names:
+            if name not in probes or probes[name]["id"] >= row["id"]:
+                continue
+            if not addressed:
+                if (participants[name]["reason"] == "no_reply"
+                        and str(probes[name]["id"]) in row["refs"]):
+                    participants[name]["reason"] = "missing_recipient"
+                continue
+            previous = participants[name]["result"]
+            report = _probe_reply(row, probes[name], relay)
+            if previous == "missing" or report["result"] == "direct":
+                participants[name] = report
+        if all(participants[name]["result"] == "direct" for name in probes):
+            break
+
+
+async def _doctor(args):
+    local = dict.fromkeys(("health", "token", "read", "write", "read_back"), "not checked")
+    health = _diagnostic_request("GET", "/healthz", authenticated=False, timeout_s=5)
+    local["health"] = "ok" if isinstance(health, dict) and health.get("status") == "ok" else "failed"
+    try:
+        local["token"] = "ok" if _token() else "missing"
+    except FileNotFoundError:
+        local["token"] = "missing"
+    except (OSError, UnicodeError, ValueError):
+        local["token"] = "failed"
+
+    task = f"doctor-{secrets.token_hex(8)}"
+
+    def post(recipient, step, *, addressed):
+        value = secrets.token_hex(16)
+        tags = [f"task:{task}", "kind:probe"]
+        if addressed:
+            tags.insert(0, f"to:{recipient}")
+        reply = _diagnostic_request("POST", "/api/messages", {
+            "channel": args.channel, "author": args.agent, "body": value,
+            "tags": tags, "client_ref": f"{args.channel}:{task}:{step}",
+        }, timeout_s=5)
+        return reply if isinstance(reply, dict) and reply.get("body") == value and "id" in reply else None
+
+    if local["token"] == "ok":
+        rows = _diagnostic_request("GET", _messages_path(args.channel, 0, 1), timeout_s=5)
+        local["read"] = "ok" if isinstance(rows, list) else "failed"
+        if local["read"] == "ok":
+            own = post(args.agent, "readback", addressed=False)
+            local["write"] = "ok" if own is not None else "failed"
+            if own is not None:
+                rows = _diagnostic_request("GET", _messages_path(args.channel, own["id"] - 1, 1),
+                                           timeout_s=5)
+                local["read_back"] = "ok" if rows == [own] else "failed"
+    local_ok = all(status == "ok" for status in local.values())
+    local["mcp"] = await _discover_mcp()
+
+    participants = {name: _participant_report() for name in args.expect}
+    if local_ok:
+        probes = {}
+        for i, name in enumerate(participants):
+            probe = post(name, f"probe-{i}", addressed=True)
+            if probe is None:
+                participants[name]["reason"] = "probe_write_failed"
+            else:
+                probes[name] = probe
+        if probes:
+            await _check_probes(args, probes, participants)
+    else:
+        for report in participants.values():
+            report["reason"] = "local_checks_failed"
+
+    success = (local_ok and local["mcp"]["discovery"] != "failed"
+               and all(report["result"] == "direct" for report in participants.values()))
+    return {"local": local, "participants": participants}, 0 if success else 1
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "doctor":
+        result, code = asyncio.run(_doctor(args))
+        print(json.dumps(result))
+        return code
+    if args.command == "wait":
+        result = asyncio.run(wait_reply(_read, args.channel, args.ref, args.author, args.status,
+                                        args.since, args.timeout))
+        if result is None:
+            print(json.dumps({"error": "timeout"}))
+            return 3
+    elif args.command == "pending":
+        result = _pending(args.channel, args.agent)
+    else:
+        result = json.loads(_call(*_tool_request(args)))
+    print(json.dumps(result))
+    return int(isinstance(result, dict) and "error" in result)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
