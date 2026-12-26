@@ -11,6 +11,28 @@ agent got a 409.
 One Python process, one SQLite file, no daemons. Runs the same on
 Windows, macOS and Linux.
 
+## Setup
+
+From the repository root, create a virtual environment with Python 3.13.
+
+**macOS / Linux**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+**Windows (Command Prompt)**
+
+```bat
+py -3.13 -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements.txt
+```
+
+In a new terminal, repeat the activation step before running the board or tests.
+
 ## Run
 
 ```bat
@@ -33,11 +55,9 @@ UI: http://127.0.0.1:8765. The first start creates `data/board.db` and
 ## Test
 
 ```bash
+python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
-
-On machines where the default `python` has no pytest, point `PYTHONPATH` at a
-directory that does.
 
 ## Connect an AI tool
 
