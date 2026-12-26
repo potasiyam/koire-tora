@@ -258,21 +258,35 @@ def list_history(
         "SELECT COALESCE(MAX(id), 0) FROM messages" + channel_clause, channel_args
     ).fetchone()[0]
     upper = min(head, before - 1) if before is not None else head
-    sql = "SELECT * FROM messages WHERE id <= ?"
+    where = " WHERE id <= ?"
     if channel:
-        sql += " AND channel = ?"
-    rows = conn.execute(
-        sql + " ORDER BY id DESC LIMIT ?", [upper, *channel_args, limit + 1]
-    ).fetchall()
-    page = rows[:limit]
-    if not archive:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
-        page = [r for r in page if datetime.fromisoformat(r["created_at"]) >= cutoff]
-    return {
+        where += " AND channel = ?"
+    args = [upper, *channel_args]
+    order = " ORDER BY id DESC LIMIT ?"
+    if archive:
+        rows = conn.execute(
+            "SELECT * FROM messages" + where + order, [*args, limit + 1]
+        ).fetchall()
+        page = rows[:limit]
+        has_more = len(rows) > limit
+    else:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        page = conn.execute(
+            "SELECT * FROM messages" + where + " AND created_at >= ?" + order,
+            [*args, cutoff, limit],
+        ).fetchall()
+        ids = conn.execute(
+            "SELECT id FROM messages" + where + order, [*args, len(page) + 1]
+        ).fetchall()
+        has_more = len(ids) > len(page)
+    result = {
         "messages": [_message_row(r) for r in reversed(page)],
-        "has_more": len(rows) > len(page),
+        "has_more": has_more,
         "latest_id": head,
     }
+    if not archive and page and ids[len(page) - 1]["id"] != page[-1]["id"]:
+        result["archive_from_head"] = True
+    return result
 
 
 def list_channels(conn: sqlite3.Connection) -> list[dict[str, Any]]:

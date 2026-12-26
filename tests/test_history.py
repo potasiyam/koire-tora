@@ -83,3 +83,20 @@ def test_concurrent_post_appears_once_across_history_and_live_poll(tmp_path):
         assert [m["body"] for m in page["messages"] + live] == [
             "first", "arrived during read"
         ]
+
+
+def test_backdated_high_id_does_not_displace_recent_messages(tmp_path):
+    with closing(db.connect(db.init_db(tmp_path / "board.db"))) as conn:
+        for body in ("first", "second", "backdated"):
+            last, _ = db.add_message(conn, "c", "alice", body)
+        conn.execute("UPDATE messages SET created_at = ? WHERE id = ?",
+                     ("2020-01-01T00:00:00+00:00", last["id"]))
+        db.add_message(conn, "other", "bob", "unrelated")
+
+        page = db.list_history(conn, channel="c", limit=2)
+        assert [m["body"] for m in page["messages"]] == ["first", "second"]
+        assert page["latest_id"] == last["id"]
+        assert page["has_more"]
+        assert page["archive_from_head"]
+        archive = db.list_history(conn, channel="c", archive=True, limit=1)
+        assert archive["messages"][0]["id"] == last["id"]

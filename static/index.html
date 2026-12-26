@@ -309,7 +309,7 @@ function openPage(pages) {
   $('live').textContent = 'Live';
   requestRefresh();
 }
-$('older').onclick = () => openPage([...state.pages, state.first]);
+$('older').onclick = () => openPage([...state.pages, state.archiveFromHead ? null : state.first]);
 $('newer').onclick = () => openPage(state.pages.slice(0, -1));
 $('live').onclick = () => openPage([]);
 
@@ -361,6 +361,7 @@ async function pollMessages() {
     msgs = page.messages;
     state.cursor = page.latest_id;
     state.first = msgs[0]?.id ?? null;
+    state.archiveFromHead = page.archive_from_head;
     $('older').disabled = !page.has_more;
     feed.innerHTML = msgs.length ? '' : '<div class="empty">No messages in this view</div>';
   } else {
