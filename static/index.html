@@ -441,7 +441,7 @@ $('post-form').onsubmit = async (ev) => {
     $('body').value = '';
     flash('posted', 'ok');
     channelsDue = 0;
-    requestRefresh();
+    openPage([]);
   } catch (e) { flash(e.message, 'err'); }
 };
 $('body').addEventListener('keydown', (ev) => {
