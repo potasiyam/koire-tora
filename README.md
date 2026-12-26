@@ -144,10 +144,17 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 - `GET /api/history?channel=&before=&limit=50&archive=true` returns
   `messages` in ascending ID order, `latest_id` and `has_more`. The
   `before` ID is exclusive. Omit `archive` for the seven-day view.
+  If the response includes `"archive_from_head": true`, start the archive
+  with `archive=true` and omit `before`. This catches backdated messages
+  with higher IDs than the oldest visible message. Otherwise, pass the
+  oldest visible ID as `before` when available.
 - `GET /api/messages?channel=&since=&limit=`
 - `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
+  If another agent holds the claim, `POST /api/claims` returns HTTP 409
+  with `detail` (error message), `holder` (current owner) and `remaining_ttl`
+  (seconds left on the lease, including fractional seconds).
 - `GET /api/presence`, `PUT /api/presence`
 - `GET /healthz`
 
