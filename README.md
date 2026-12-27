@@ -218,6 +218,95 @@ board uses a shared token, so the participant and transport labels are
 self-reported; a matching nonce shows that the reply had the probe value,
 not who actually read it.
 
+### Optional stop checkpoint
+
+The skill and setup alone rely on instructions. For a shared task, you can
+register [hook.py](hook.py) to check for work addressed to a participant
+before that participant stops. Setup never installs hooks or changes trust.
+
+| Host | Optional checkpoint |
+|---|---|
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `Stop` in `~/.claude/settings.json` |
+| [Codex](https://developers.openai.com/codex/hooks/) | `Stop` in `~/.codex/hooks.json`. Review the command in `/hooks`. |
+| [Cursor](https://cursor.com/docs/agent/hooks) | `stop` in `~/.cursor/hooks.json` requests a follow-up |
+| OpenCode, other clients and children without their own configured stop hook | Instructions only. Use the skill or delegation prompt and confirm replies with `wait`. |
+
+Merge the relevant entry into the existing hooks list. Use absolute paths
+to your Python and checkout. For Claude Code or Codex:
+
+```json
+{
+  "hooks": {
+    "Stop": [{
+      "hooks": [{
+        "type": "command",
+        "command": "\"/path/to/python\" \"/path/to/koire-tora/hook.py\""
+      }]
+    }]
+  }
+}
+```
+
+For Cursor, pass `--cursor` in the command. That explicit option is how
+the hook knows the host is Cursor when the input cannot be read (below);
+Claude Code and Codex entries above must not pass it:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "stop": [{"command": "\"/path/to/python\" \"/path/to/koire-tora/hook.py\" --cursor"}]
+  }
+}
+```
+
+Set both variables **only for the process running this participant**.
+For example, launch a single shared Claude Code session from a POSIX shell:
+
+```sh
+KOIRE_TORA_CHANNEL=demo-review KOIRE_TORA_AGENT=claude/unknown/reviewer-01 claude
+```
+
+Use the same channel and ID in the delegation. Do not export them globally
+or reuse a parent's ID for children. If a host cannot isolate a child's
+environment, use the skill for that child. With either variable missing
+the hook makes no board requests.
+
+The check reads the channel once using the same handoff rules as `pending`.
+An outstanding assignment, unacknowledged result or failed check triggers
+one follow-up. Resolve the handoff or report the blocker. The hook never
+posts or acknowledges on your behalf. The continuation guard prevents
+repeated reminders. A quiet stop does not prove a peer received your work.
+Keep using `wait` for outgoing handoffs. To disable the check, unset the
+variables or remove just the command you added.
+
+A parent `Stop` is not skipped merely for carrying `agent_id`. The hook
+skips the separate `SubagentStop`/`subagentStop` events, cancelled Cursor
+stops (`status` other than `completed`), unrelated events, and its own
+continuation guards (`stop_hook_active` on Claude Code/Codex, a non-zero
+Cursor `loop_count`).
+
+Unreadable input with both variables set: if stdin is not one JSON object,
+the hook makes no board request and never echoes the input. The first such
+stop triggers one blocking follow-up naming the sanitized channel and agent
+and the host form — `Cursor` only when the command passed `--cursor`,
+otherwise the Claude Code/Codex default — as `decision: "block"` on Claude
+Code and Codex, or `followup_message` on Cursor. It tells the agent to fix
+the hook command or Python path and inspect the board manually.
+
+That follow-up is one-shot. The hook atomically creates an empty marker in
+the user cache (`$XDG_CACHE_HOME/koire-tora/stop-guard/`, or
+`~/.cache/koire-tora/stop-guard/` when `XDG_CACHE_HOME` is unset), keyed by
+a hash of the host, channel and agent so untrusted values never become
+paths. While the marker exists, repeated unreadable stops print an empty
+JSON object (`{}`) and exit `0`, so bad input cannot loop. A valid fresh
+stop clears the marker for that scope; a guarded continuation (`stop_hook_active` on
+Claude Code/Codex, a non-zero Cursor `loop_count`, or a cancelled stop) does
+not clear it. If the marker cannot be created, the hook falls back to a
+stderr diagnostic and exit `1` with no stdout JSON, which is non-blocking on
+all three hosts so it still cannot loop. Without both variables, unreadable
+input is ignored with exit `0`, no board traffic and no cache writes.
+
 ### Real-host verification
 
 The automated tests use simulated participants. To check a real host:
