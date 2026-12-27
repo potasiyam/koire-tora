@@ -488,6 +488,19 @@ def test_handoff_stays_open_until_ack_names_the_assigner():
     assert board_client.open_handoffs(rows, "A") == []
 
 
+def test_handoff_stays_open_until_nack_names_the_assigner():
+    import board_client
+
+    rows = [
+        {"id": 1, "author": "parent", "status": None, "refs": [], "tags": ["to:A"]},
+        {"id": 2, "author": "A", "status": "NACK", "refs": ["1"], "tags": ["to:other"]},
+    ]
+    assert board_client.open_handoffs(rows, "A") == rows[:1]
+
+    rows.append({"id": 3, "author": "A", "status": "NACK", "refs": ["1"], "tags": ["to:parent"]})
+    assert board_client.open_handoffs(rows, "A") == []
+
+
 def test_handoff_index_discards_closed_and_untracked_refs():
     import board_client
 

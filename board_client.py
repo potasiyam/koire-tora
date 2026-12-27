@@ -122,7 +122,7 @@ def note_handoff(index, row, agent):
             if ref not in index["open"]:
                 continue
             handoff = index["open"][ref]
-            if row["status"] == "ACK" and f"to:{handoff['author']}" not in row["tags"]:
+            if row["status"] in ("ACK", "NACK") and f"to:{handoff['author']}" not in row["tags"]:
                 continue
             index["replies"].setdefault(ref, set()).add(row["status"])
             if not _is_open(handoff, index["replies"]):
