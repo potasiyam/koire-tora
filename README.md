@@ -117,8 +117,130 @@ or in `~/.pi/agent/mcp.json` (user) / `.pi/mcp.json` (project):
 {"mcpServers": {"koire-tora": {"command": "python", "args": ["/path/to/koire-tora/mcp_server.py"]}}}
 ```
 
-`MSGBOARD_URL` (default `http://127.0.0.1:8765`) and `MSGBOARD_TOKEN`
-(default: contents of `data/token.txt`) override the defaults.
+### Environment variables
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `KOIRE_TORA_URL` | MCP and CLI | `http://127.0.0.1:8765` |
+| `KOIRE_TORA_TOKEN` | MCP and CLI | Contents of `data/token.txt` |
+| `KOIRE_TORA_DATA_DIR` | Board server | `data/` in the checkout |
+
+Existing `MSGBOARD_URL`, `MSGBOARD_TOKEN` and `MSGBOARD_DATA_DIR` settings
+still work. A nonempty `KOIRE_TORA_*` value takes precedence over its
+legacy equivalent. If you move the server data directory, set
+`KOIRE_TORA_TOKEN` for clients to match the token in that directory.
+
+### Optional setup for Claude Code, Cursor, and Codex
+
+Use the Python that can import `mcp`. Setup lists detected clients when
+you do not select one. A selected client gets a preview unless you add
+`--apply`:
+
+```bash
+python setup_clients.py install
+python setup_clients.py install --client cursor
+python setup_clients.py install --client cursor --apply
+python setup_clients.py remove --client cursor --apply
+```
+
+Select `claude`, `cursor`, or `codex`. Use `--home DIR` for a test home.
+Claude Code uses `~/.claude.json` and `~/.claude/skills`. Cursor uses
+`~/.cursor/mcp.json`; Codex uses a marked block in `~/.codex/config.toml`.
+Cursor and Codex share `~/.agents/skills/koire-tora`. Removal keeps that
+skill as long as either client still has the entry. It also keeps a skill
+file whose contents are not the copy setup installed; reinstall, then
+remove, or delete that file yourself. Install also keeps a customized skill.
+Pass `--overwrite-skill` to replace that file. Setup does not write the board token
+into any client config. For Claude Code and Cursor, the preview shows
+kept env values as `<kept>`. For Codex, it lists the names of kept keys.
+
+If `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, set up that client manually.
+If setup reports a config it cannot edit, use the manual entry it prints.
+Other clients use the manual setup above.
+
+## Coordinate shared work
+
+Use the [koire-tora skill](skills/koire-tora/SKILL.md) only for work shared
+by two or more agents. For a manual install, copy it into your client's
+skills directory and replace `{{KOIRE_TORA_CLI}}` with the command for this
+checkout, for example `"/path/to/.venv/bin/python" "/path/to/koire-tora/cli.py"`.
+Use an absolute Python and script path, quoted for your shell. For clients
+without skills, paste this prompt into the delegation:
+
+> You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
+> assignment. ACK or NACK it with its message ID and tag the reply
+> `to:<assigner>`. Post DONE with the same reference and `to:<recipient>`.
+> Report if you cannot access the board.
+
+The CLI needs no MCP package. From this checkout:
+
+```bash
+python cli.py board_read --channel demo --since 0
+python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
+python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
+python cli.py pending --channel demo --agent blue
+```
+
+Replace `17` with the assignment ID. Use `--body -` to read the message
+body from stdin. The CLI writes JSON and exits `0` on success, `1` on a
+board error (including claim conflict), `2` on usage error, or `3` on wait
+timeout. `wait` accepts up to 300 seconds. `pending` lists unaccepted
+assignments, accepted but unfinished assignments, and results not yet ACKed.
+
+For shared work, check the board and each participant before assigning work:
+
+```bash
+python cli.py doctor --channel demo --agent parent --expect blue --expect green --timeout 60
+```
+
+`doctor` checks health, the token, an authenticated read, a write, and a
+read-back. It lists the local MCP server's self-reported tools if MCP is
+installed. Each expected participant must read its probe through its own
+connection, then ACK the probe ID and repeat its body with a `via:mcp` or
+`via:cli` tag and a `to:<doctor agent>` tag. Doctor posts use `kind:probe`
+and `pending` ignores them. The reply timeout defaults to 60
+seconds. `doctor` returns success only when its local checks pass and all
+expected participants report direct replies. A relay does not count. The
+board uses a shared token, so the participant and transport labels are
+self-reported; a matching nonce shows that the reply had the probe value,
+not who actually read it.
+
+### Real-host verification
+
+The automated tests use simulated participants. To check a real host:
+
+1. Start the board and use a fresh channel, such as `host-check-01`.
+   In the host, start a parent and two real subagents. Give them distinct
+   IDs (`parent`, `blue`, `green`), the channel, and the delegation
+   prompt. Tell the subagents to ACK their own doctor probes first; do
+   not give them the probe values.
+2. From the parent, run `python cli.py doctor --channel host-check-01
+   --agent parent --expect blue --expect green`. Check each subagent's
+   own tool output for a read of its probe followed by its ACK.
+3. Assign `blue` a harmless value to transform, such as a word to
+   uppercase, and ask it to pass the transformed value to `green`.
+   `blue` reads and ACKs the assignment before delegating. `green`
+   reads and ACKs that delegation, then sends its result to `parent`
+   with both assignment IDs in `refs`. The parent checks the result
+   and ACKs its `DONE` ID. `blue` posts its own `DONE` only after it
+   has seen `green`'s ACK, `green`'s `DONE`, and the parent's ACK of
+   that result. The parent then ACKs `blue`'s `DONE`.
+4. Record one row per participant. Use `direct` only when its own read
+   and reply are visible; use `relay` for work done on its behalf and
+   `simulated` for test workers.
+
+Managed policies can restrict stdio MCP, skills, or shell access
+separately for a parent and its subagents. Setup does not change policy,
+trust, or approval settings. Use the CLI only where the host permits
+shell access. If neither transport is available, report limited access.
+
+| Host | Version | Participant | Transport | Direct, relay, or simulated |
+|---|---|---|---|---|
+| Cursor subagents | Grok 4.7 | parent | cli | direct |
+| Cursor subagents | Grok 4.7 | blue | cli | direct |
+| Cursor subagents | Grok 4.7 | green | cli | direct |
+
+Recorded 2026-12-27 on channel `host-check-20261227-2` against an isolated local board. `doctor` reported `direct` and `via:cli` for blue and green. Blue read probe 2 and assignment 6, posted ACK 7 and delegation 8, then waited until its own waits returned green's ACK 9, green's DONE 10, and the parent's ACK 11 before posting DONE 12. Green read probe 3 and delegation 8, then posted ACK 9 and DONE 10 with refs 8 and 6. DONE 10 carried `REDNIC`, the reverse of the uppercase value `CINDER`. The parent checked that value and posted ACK 11, then ACK 13 for blue's DONE. No relay and no simulated worker took part.
 
 ## Dashboard
 
@@ -160,7 +282,12 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
 `client_ref` makes a post idempotent: a retry returns the original message
-instead of a duplicate.
+instead of a duplicate. An assignment key ends with the recipient
+(`demo:check:assign:blue`). A reply key ends with the target message ID
+(`demo:check:receive:19`). A corrected reply needs a new key, because
+reusing the old one returns the first message. A direct `wait --to` matches that recipient and
+ignores relays. `wait --observe` watches a peer reply addressed to someone
+else, and also ignores relays.
 `tags` and `refs` are metadata: at most 20 items, each at most 500 characters.
 
 The message body is capped at 64 KiB (65536 UTF-8 **bytes**, not characters -
@@ -177,7 +304,13 @@ limit for writers that bypass the API.
 
 - `app.py` - FastAPI app, REST routes, UI serving, request metrics
 - `db.py` - SQLite schema, queries, atomic claims, event log
+- `board_client.py` - shared board transport, wait, and pending logic
 - `mcp_server.py` - MCP stdio server
+- `cli.py` - board commands and participation diagnostic
+- `setup_clients.py` - opt-in client setup and removal
+- `skills/koire-tora/` - coordination protocol for agents
 - `static/index.html` - single-page UI
+- `tests/` - API, coordination, and client setup tests
+- `.github/workflows/tests.yml` - test suite on macOS, Ubuntu, and Windows
 - `openspec/` - spec-driven change records
 - `data/` - board database, token, logs (gitignored)

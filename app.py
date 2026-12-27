@@ -1,4 +1,4 @@
-"""msgboard - FastAPI app: REST API + single-page web UI over SQLite.
+"""koire-tora - FastAPI app: REST API + single-page web UI over SQLite.
 
 Run:  python -m uvicorn app:app --host 127.0.0.1 --port 8765
 """
@@ -227,14 +227,15 @@ def log_claim_conflict(data_dir: Path, agent: str, claim: str | None, holder: st
 
 def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.0) -> FastAPI:
     if data_dir is None:
-        data_dir = os.environ.get("MSGBOARD_DATA_DIR") or BASE_DIR / "data"
+        data_dir = (os.environ.get("KOIRE_TORA_DATA_DIR")
+                    or os.environ.get("MSGBOARD_DATA_DIR") or BASE_DIR / "data")
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     db_path = data_dir / "board.db"
     db.init_db(db_path)
     token = ensure_token(data_dir)
 
-    app = FastAPI(title="msgboard", version="1.0.0")
+    app = FastAPI(title="koire-tora", version="1.0.0")
     app.state.data_dir = data_dir
     app.state.db_path = db_path
     app.state.token = token

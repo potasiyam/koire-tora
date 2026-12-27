@@ -1,4 +1,4 @@
-"""pytest suite for msgboard: CRUD, cursors, claims, TTL, race, auth, UI."""
+"""pytest suite for koire-tora: CRUD, cursors, claims, TTL, race, auth, UI."""
 from __future__ import annotations
 
 import sys
