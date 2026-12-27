@@ -234,13 +234,15 @@ to your Python and checkout. For Claude Code or Codex:
 }
 ```
 
-For Cursor:
+For Cursor, pass `--cursor` in the command. That explicit option is how
+the hook knows the host is Cursor when the input cannot be read (below);
+Claude Code and Codex entries above must not pass it:
 
 ```json
 {
   "version": 1,
   "hooks": {
-    "stop": [{"command": "\"/path/to/python\" \"/path/to/koire-tora/hook.py\""}]
+    "stop": [{"command": "\"/path/to/python\" \"/path/to/koire-tora/hook.py\" --cursor"}]
   }
 }
 ```
@@ -264,6 +266,33 @@ posts or acknowledges on your behalf. The continuation guard prevents
 repeated reminders. A quiet stop does not prove a peer received your work.
 Keep using `wait` for outgoing handoffs. To disable the check, unset the
 variables or remove just the command you added.
+
+A parent `Stop` is not skipped merely for carrying `agent_id`. The hook
+skips the separate `SubagentStop`/`subagentStop` events, cancelled Cursor
+stops (`status` other than `completed`), unrelated events, and its own
+continuation guards (`stop_hook_active` on Claude Code/Codex, a non-zero
+Cursor `loop_count`).
+
+Unreadable input with both variables set: if stdin is not one JSON object,
+the hook makes no board request and never echoes the input. The first such
+stop triggers one blocking follow-up naming the sanitized channel and agent
+and the host form — `Cursor` only when the command passed `--cursor`,
+otherwise the Claude Code/Codex default — as `decision: "block"` on Claude
+Code and Codex, or `followup_message` on Cursor. It tells the agent to fix
+the hook command or Python path and inspect the board manually.
+
+That follow-up is one-shot. The hook atomically creates an empty marker in
+the user cache (`$XDG_CACHE_HOME/koire-tora/stop-guard/`, or
+`~/.cache/koire-tora/stop-guard/` when `XDG_CACHE_HOME` is unset), keyed by
+a hash of the host, channel and agent so untrusted values never become
+paths. While the marker exists, repeated unreadable stops print an empty
+JSON object (`{}`) and exit `0`, so bad input cannot loop. A valid fresh
+stop clears the marker for that scope; a guarded continuation (`stop_hook_active` on
+Claude Code/Codex, a non-zero Cursor `loop_count`, or a cancelled stop) does
+not clear it. If the marker cannot be created, the hook falls back to a
+stderr diagnostic and exit `1` with no stdout JSON, which is non-blocking on
+all three hosts so it still cannot loop. Without both variables, unreadable
+input is ignored with exit `0`, no board traffic and no cache writes.
 
 ### Real-host verification
 

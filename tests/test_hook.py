@@ -16,6 +16,20 @@ AGENT = "worker"
 CHANNEL = "hooks-live"
 MARKER = "RAW-BOARD-SECRET-MARKER"
 CLAUDE_STOP = {"hook_event_name": "Stop", "stop_hook_active": False, "session_id": "s1"}
+# Actual Codex Stop payload shape (docs: common fields + turn_id,
+# permission_mode, stop_hook_active, last_assistant_message).
+CODEX_STOP = {
+    "session_id": "thr_123",
+    "transcript_path": "/tmp/codex-rollout.jsonl",
+    "cwd": "/tmp/project",
+    "hook_event_name": "Stop",
+    "model": "gpt-test",
+    "turn_id": "turn_123",
+    "permission_mode": "default",
+    "stop_hook_active": False,
+    "last_assistant_message": "done",
+}
+OPTED_IN = {"KOIRE_TORA_CHANNEL": CHANNEL, "KOIRE_TORA_AGENT": AGENT}
 
 
 def row(row_id, *, author="parent", status=None, tags=(), refs=(), body="x"):
@@ -50,6 +64,23 @@ def forbidden_fetch(*args):
     raise AssertionError("hook made board traffic")
 
 
+def cache_env(tmp_path, **extra):
+    env = dict(OPTED_IN, XDG_CACHE_HOME=str(tmp_path))
+    env.update(extra)
+    return env
+
+
+def invoke_main(raw, environ, *, argv=(), fetch_page=forbidden_fetch):
+    out, err = io.StringIO(), io.StringIO()
+    code = hook.main(
+        stdin=io.StringIO(raw) if isinstance(raw, str) else raw,
+        stdout=out, stderr=err, environ=environ,
+        fetch_page=fetch_page, argv=list(argv),
+    )
+    text = out.getvalue()
+    return code, (json.loads(text) if text else None), err.getvalue()
+
+
 def evaluate(payload, fetch, **kwargs):
     return hook.evaluate(payload, channel=CHANNEL, agent=AGENT, fetch_page=fetch, **kwargs)
 
@@ -63,12 +94,24 @@ def evaluate(payload, fetch, **kwargs):
     {"KOIRE_TORA_CHANNEL": CHANNEL, "KOIRE_TORA_AGENT": ""},
 ])
 def test_no_opt_in_means_no_traffic_and_stop_allowed(env):
-    out = io.StringIO()
+    out, err = io.StringIO(), io.StringIO()
     code = hook.main(
-        stdin=io.StringIO(json.dumps(CLAUDE_STOP)), stdout=out,
+        stdin=io.StringIO(json.dumps(CLAUDE_STOP)), stdout=out, stderr=err,
         environ=env, fetch_page=forbidden_fetch,
     )
     assert code == 0
+    assert err.getvalue() == ""
+    assert json.loads(out.getvalue()) == {}
+
+
+def test_malformed_input_without_opt_in_stays_quiet():
+    out, err = io.StringIO(), io.StringIO()
+    code = hook.main(
+        stdin=io.StringIO(f"not json {MARKER}"), stdout=out, stderr=err,
+        environ={}, fetch_page=forbidden_fetch,
+    )
+    assert code == 0
+    assert err.getvalue() == ""
     assert json.loads(out.getvalue()) == {}
 
 
@@ -100,6 +143,34 @@ def test_stop_hook_active_allows_without_reading_the_board():
     assert evaluate(payload, forbidden_fetch) == {}
 
 
+def test_parent_stop_with_agent_id_is_not_skipped():
+    fetch, _ = fetch_queue([[assignment(body=MARKER)]])
+    payload = dict(CLAUDE_STOP, agent_id="blue", agent_type="general-purpose")
+    result = evaluate(payload, fetch)
+    assert result["decision"] == "block"
+    assert MARKER not in json.dumps(result)
+
+
+def test_codex_stop_payload_with_turn_id_blocks_pending_handoff():
+    fetch, _ = fetch_queue([[assignment(body=MARKER)]])
+    result = evaluate(CODEX_STOP, fetch)
+    assert result["decision"] == "block"
+    assert "1 open handoff(s)" in result["reason"]
+    assert "message id(s): 1" in result["reason"]
+    assert MARKER not in json.dumps(result)
+    # Continuation guard: a continued Codex turn may stop without a read.
+    assert evaluate(dict(CODEX_STOP, stop_hook_active=True), forbidden_fetch) == {}
+
+
+def test_codex_subagent_stop_payload_is_skipped():
+    payload = dict(
+        CODEX_STOP, hook_event_name="SubagentStop", agent_id="blue",
+        agent_type="worker", agent_transcript_path=None,
+        last_assistant_message="subagent done",
+    )
+    assert evaluate(payload, forbidden_fetch) == {}
+
+
 def test_cursor_stop_uses_followup_message_and_loop_count_guard():
     fetch, _ = fetch_queue([[assignment(body=MARKER)]])
     pending = {"hook_event_name": "stop", "loop_count": 0, "conversation_id": "c1"}
@@ -116,16 +187,204 @@ def test_non_stop_event_is_allowed_without_traffic():
     assert evaluate(payload, forbidden_fetch) == {}
 
 
-@pytest.mark.parametrize("raw", ["not json", "[1, 2]", '"text"', ""])
-def test_malformed_hook_input_fails_open_without_traffic(raw):
-    out = io.StringIO()
-    code = hook.main(
-        stdin=io.StringIO(raw), stdout=out,
-        environ={"KOIRE_TORA_CHANNEL": CHANNEL, "KOIRE_TORA_AGENT": AGENT},
-        fetch_page=forbidden_fetch,
-    )
+@pytest.mark.parametrize("raw", [
+    f"not json {MARKER}", "", "[1, 2]", f'["{MARKER}"]', f'"{MARKER}"', "123", "null",
+])
+def test_malformed_hook_input_blocks_once_without_traffic_or_leak(raw, tmp_path):
+    code, result, err = invoke_main(raw, cache_env(tmp_path))
     assert code == 0
-    assert json.loads(out.getvalue()) == {}
+    assert err == ""
+    assert result["decision"] == "block"
+    reason = result["reason"]
+    assert "could not read hook input" in reason
+    assert "Claude Code/Codex" in reason
+    assert "inspect the board manually" in reason
+    assert "followup_message" not in json.dumps(result)
+    assert MARKER not in json.dumps(result)
+
+
+def test_unreadable_hook_input_blocks_once_without_traffic_or_leak(tmp_path):
+    class BrokenStdin:
+        def read(self, *args):
+            raise OSError(MARKER)
+
+    code, result, err = invoke_main(BrokenStdin(), cache_env(tmp_path))
+    assert code == 0
+    assert err == ""
+    assert result["decision"] == "block"
+    assert "could not read hook input" in result["reason"]
+    assert MARKER not in json.dumps(result) + err
+
+
+@pytest.mark.parametrize("argv,host", [(["--cursor"], "Cursor"), ([], "Claude Code/Codex")])
+def test_broken_input_blocks_once_then_repeats_are_suppressed(argv, host, tmp_path):
+    env = cache_env(tmp_path)
+    first_code, first, first_err = invoke_main(MARKER, env, argv=argv)
+    assert first_code == 0 and first_err == ""
+    if argv:
+        assert set(first) == {"followup_message"}
+        assert host in first["followup_message"]
+    else:
+        assert first["decision"] == "block"
+        assert host in first["reason"]
+    assert MARKER not in json.dumps(first)
+    for _ in range(2):
+        code, result, err = invoke_main(MARKER, env, argv=argv)
+        assert code == 0 and err == ""
+        assert result == {}
+    assert MARKER not in json.dumps(result)
+
+
+def test_guarded_continuation_does_not_rearm_the_malformed_guard(tmp_path):
+    env = cache_env(tmp_path)
+    assert invoke_main(MARKER, env)[1]["decision"] == "block"
+    code, result, err = invoke_main(json.dumps(dict(CLAUDE_STOP, stop_hook_active=True)), env)
+    assert code == 0 and err == "" and result == {}
+    assert invoke_main(MARKER, env)[1] == {}
+
+    cursor_env = cache_env(tmp_path / "cursor")
+    assert set(invoke_main(MARKER, cursor_env, argv=["--cursor"])[1]) == {"followup_message"}
+    guarded = {"hook_event_name": "stop", "loop_count": 1, "conversation_id": "c1"}
+    assert invoke_main(json.dumps(guarded), cursor_env, argv=["--cursor"])[1] == {}
+    assert invoke_main(MARKER, cursor_env, argv=["--cursor"])[1] == {}
+    aborted_env = cache_env(tmp_path / "aborted")
+    assert set(invoke_main(MARKER, aborted_env, argv=["--cursor"])[1]) == {"followup_message"}
+    aborted = {"hook_event_name": "stop", "status": "aborted", "loop_count": 0}
+    assert invoke_main(json.dumps(aborted), aborted_env, argv=["--cursor"]) == (0, {}, "")
+    assert invoke_main(MARKER, aborted_env, argv=["--cursor"])[1] == {}
+
+
+def test_valid_fresh_stop_rearms_the_malformed_guard(tmp_path):
+    env = cache_env(tmp_path)
+    assert invoke_main(MARKER, env)[1]["decision"] == "block"
+    assert invoke_main(MARKER, env)[1] == {}
+    fetch, _ = fetch_queue([[]])
+    code, result, err = invoke_main(json.dumps(CLAUDE_STOP), env, fetch_page=fetch)
+    assert code == 0 and err == "" and result == {}
+    assert invoke_main(MARKER, env)[1]["decision"] == "block"
+    assert invoke_main(MARKER, env)[1] == {}
+
+    cursor_env = cache_env(tmp_path / "cursor")
+    assert set(invoke_main(MARKER, cursor_env, argv=["--cursor"])[1]) == {"followup_message"}
+    fetch, _ = fetch_queue([[]])
+    assert invoke_main(json.dumps({"hook_event_name": "stop", "loop_count": 0}),
+                       cursor_env, argv=["--cursor"], fetch_page=fetch)[1] == {}
+    assert set(invoke_main(MARKER, cursor_env, argv=["--cursor"])[1]) == {"followup_message"}
+
+
+def test_guard_marker_is_scoped_by_host_channel_and_agent(tmp_path):
+    env = cache_env(tmp_path)
+    assert invoke_main(MARKER, env)[1]["decision"] == "block"
+    assert invoke_main(MARKER, env, argv=["--cursor"])[1] != {}
+    other_agent = cache_env(tmp_path, KOIRE_TORA_AGENT="other")
+    assert invoke_main(MARKER, other_agent)[1]["decision"] == "block"
+    other_channel = cache_env(tmp_path, KOIRE_TORA_CHANNEL="other")
+    assert invoke_main(MARKER, other_channel)[1]["decision"] == "block"
+    guarded = invoke_main(json.dumps(CLAUDE_STOP), env, fetch_page=fetch_queue([[]])[0])
+    assert guarded[1] == {}
+    assert invoke_main(MARKER, other_agent)[1] == {}
+
+
+def test_missing_opt_in_never_creates_guard_state(tmp_path):
+    for argv in ((), ("--cursor",)):
+        code, result, err = invoke_main(MARKER, {"XDG_CACHE_HOME": str(tmp_path)}, argv=argv)
+        assert code == 0 and result == {} and err == ""
+    assert list(tmp_path.iterdir()) == []
+    code, result, err = invoke_main(
+        MARKER, {"XDG_CACHE_HOME": str(tmp_path), "KOIRE_TORA_CHANNEL": CHANNEL},
+        argv=("--cursor",),
+    )
+    assert code == 0 and result == {} and err == ""
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_hostile_scope_stays_inside_the_cache_with_no_leak(tmp_path):
+    hostile_agent = "../../../escape\n\x1b[31mAGENT-SECRET"
+    hostile_channel = "../../evil\n\x1b[31mCHANNEL"
+    env = cache_env(tmp_path, KOIRE_TORA_AGENT=hostile_agent,
+                    KOIRE_TORA_CHANNEL=hostile_channel)
+    raw = f"broken {MARKER}"
+    code, result, err = invoke_main(raw, env)
+    assert code == 0 and err == ""
+    assert result["decision"] == "block"
+    text = json.dumps(result)
+    assert MARKER not in text and "\x1b" not in text
+    assert "inspect the board manually" in result["reason"]
+    scoped = sorted(tmp_path.rglob("*"))
+    guard_files = [p for p in scoped if p.is_file()]
+    assert len(guard_files) == 1
+    assert guard_files[0].parent == tmp_path / "koire-tora" / "stop-guard"
+    assert len(guard_files[0].name) == 64
+    assert all(ch in "0123456789abcdef" for ch in guard_files[0].name)
+    assert not any(name in p.name for p in scoped for name in ("escape", "evil", "AGENT-SECRET", "CHANNEL"))
+
+
+@pytest.mark.parametrize("argv", [["--cursor"], []])
+def test_marker_io_failure_falls_back_to_visible_nonblocking_diagnostic(argv, tmp_path):
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x")
+    env = cache_env(tmp_path, XDG_CACHE_HOME=str(blocker))
+    for _ in range(2):
+        code, result, err = invoke_main(MARKER, env, argv=argv)
+        assert code == 1
+        assert result is None
+        assert "could not read hook input" in err
+        assert "marker could not be written" in err
+        assert "followup_message" not in err
+        assert "Cursor" in err if argv else "Claude Code/Codex" in err
+        assert MARKER not in err
+
+
+def test_cli_broken_input_guard_recovers_across_processes(routes, tmp_path):
+    env = dict(
+        os.environ, KOIRE_TORA_URL=routes.url(AGENT),
+        KOIRE_TORA_TOKEN=routes.token,
+        KOIRE_TORA_AGENT=AGENT, KOIRE_TORA_CHANNEL=CHANNEL,
+        XDG_CACHE_HOME=str(tmp_path),
+    )
+
+    def run(raw, *args):
+        result = subprocess.run(
+            [sys.executable, "-S", str(ROOT / "hook.py"), *args],
+            input=raw, capture_output=True, text=True,
+            cwd=ROOT, env=env, timeout=15, check=False,
+        )
+        assert result.stderr == ""
+        assert result.returncode == 0
+        return json.loads(result.stdout)
+
+    assert run(f"broken {MARKER}", "--cursor")["followup_message"]
+    assert run(f"broken {MARKER}", "--cursor") == {}
+    assert run(json.dumps({"hook_event_name": "stop", "loop_count": 0}), "--cursor") == {}
+    assert run(f"broken {MARKER}", "--cursor")["followup_message"]
+    assert run(json.dumps({"hook_event_name": "stop", "loop_count": 1}), "--cursor") == {}
+    assert run(f"broken {MARKER}", "--cursor") == {}
+
+    assert run("not json")["decision"] == "block"
+    assert run("not json") == {}
+    assert run(json.dumps(CLAUDE_STOP)) == {}
+    assert run("not json")["decision"] == "block"
+
+
+def test_cli_cursor_flag_on_broken_input(routes, tmp_path):
+    env = dict(
+        os.environ, KOIRE_TORA_URL=routes.url(AGENT),
+        KOIRE_TORA_TOKEN=routes.token,
+        KOIRE_TORA_AGENT=AGENT, KOIRE_TORA_CHANNEL=CHANNEL,
+        XDG_CACHE_HOME=str(tmp_path),
+    )
+    result = subprocess.run(
+        [sys.executable, "-S", str(ROOT / "hook.py"), "--cursor"],
+        input=f"broken {MARKER}", capture_output=True, text=True,
+        cwd=ROOT, env=env, timeout=15, check=False,
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert set(payload) == {"followup_message"}
+    assert "Cursor" in payload["followup_message"]
+    assert "could not read hook input" in payload["followup_message"]
+    assert MARKER not in result.stdout
 
 
 def test_many_open_ids_are_truncated_in_the_reason():
@@ -216,13 +475,25 @@ def test_cursor_board_error_uses_followup_message():
 
 @pytest.mark.parametrize("payload", [
     {"hook_event_name": "SubagentStop", "agent_id": "blue"},
-    {"hook_event_name": "Stop", "agent_id": "blue"},
+    {"hook_event_name": "subagentStop", "status": "completed", "loop_count": 0},
+    {"hook_event_name": "Interrupt"},
+    {"hook_event_name": "StopFailure"},
     {"status": "aborted", "loop_count": 0},
     {"status": "error", "loop_count": 0},
     {},
 ])
 def test_ignore_child_cancelled_and_unknown_events(payload):
     assert evaluate(payload, forbidden_fetch) == {}
+
+
+def test_explicit_cursor_host_uses_followup_without_event_name():
+    fetch, _ = fetch_queue([[assignment()]])
+    result = evaluate({"status": "completed", "loop_count": 0}, fetch, cursor_host=True)
+    assert set(result) == {"followup_message"}
+    # An explicit event name still wins: a real subagent stop is skipped
+    # even when the Cursor command option is present.
+    payload = {"hook_event_name": "subagentStop", "status": "completed", "loop_count": 0}
+    assert evaluate(payload, forbidden_fetch, cursor_host=True) == {}
 
 
 def test_cursor_completion_without_event_name():
