@@ -117,8 +117,18 @@ or in `~/.pi/agent/mcp.json` (user) / `.pi/mcp.json` (project):
 {"mcpServers": {"koire-tora": {"command": "python", "args": ["/path/to/koire-tora/mcp_server.py"]}}}
 ```
 
-`MSGBOARD_URL` (default `http://127.0.0.1:8765`) and `MSGBOARD_TOKEN`
-(default: contents of `data/token.txt`) override the defaults.
+### Environment variables
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `KOIRE_TORA_URL` | MCP and CLI | `http://127.0.0.1:8765` |
+| `KOIRE_TORA_TOKEN` | MCP and CLI | Contents of `data/token.txt` |
+| `KOIRE_TORA_DATA_DIR` | Board server | `data/` in the checkout |
+
+Existing `MSGBOARD_URL`, `MSGBOARD_TOKEN` and `MSGBOARD_DATA_DIR` settings
+still work. A nonempty `KOIRE_TORA_*` value takes precedence over its
+legacy equivalent. If you move the server data directory, set
+`KOIRE_TORA_TOKEN` for clients to match the token in that directory.
 
 ### Optional setup for Claude Code, Cursor, and Codex
 

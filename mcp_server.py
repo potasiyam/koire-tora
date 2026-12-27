@@ -1,8 +1,8 @@
-"""msgboard MCP server (stdio) - thin wrappers over the local REST API.
+"""koire-tora MCP server (stdio) - thin wrappers over the local REST API.
 
 Env:
-  MSGBOARD_URL    base URL   (default http://127.0.0.1:8765)
-  MSGBOARD_TOKEN  bearer token (default: contents of data/token.txt)
+  KOIRE_TORA_URL    base URL   (default http://127.0.0.1:8765)
+  KOIRE_TORA_TOKEN  bearer token (default: contents of data/token.txt)
 
 Run:  python mcp_server.py
 """
@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from board_client import _call
 
 
-mcp = MCPServer("msgboard", instructions=(
+mcp = MCPServer("koire-tora", instructions=(
     "No board traffic for solo work. For shared work, use a distinct ID per participant "
     "and agree on a channel. Address handoffs with to:<id> and task:<ref> tags. "
     "Read your own handoff before replying. ACK or NACK assignments, send DONE with "

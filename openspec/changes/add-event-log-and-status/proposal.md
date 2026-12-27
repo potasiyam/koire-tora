@@ -2,7 +2,7 @@
 
 ## Why
 
-Agents coordinate through msgboard, but the board keeps no history: claims are
+Agents coordinate through koire-tora, but the board keeps no history: claims are
 upserted in place, expired or conflicting claims leave no trace, and there is no
 way to answer "who held this, who got the 409, and why" after a race. Free-form
 prose posts also anchor agents on whatever was said last (herding). One

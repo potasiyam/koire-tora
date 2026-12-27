@@ -11,12 +11,13 @@ import urllib.request
 from collections.abc import Collection
 from pathlib import Path
 
-BASE_URL = os.environ.get("MSGBOARD_URL", "http://127.0.0.1:8765").rstrip("/")
+BASE_URL = (os.environ.get("KOIRE_TORA_URL") or os.environ.get("MSGBOARD_URL")
+            or "http://127.0.0.1:8765").rstrip("/")
 _TOKEN_FILE = Path(__file__).resolve().parent / "data" / "token.txt"
 
 
 def _token() -> str:
-    raw = os.environ.get("MSGBOARD_TOKEN")
+    raw = os.environ.get("KOIRE_TORA_TOKEN") or os.environ.get("MSGBOARD_TOKEN")
     token = raw.strip() if raw else _TOKEN_FILE.read_text(encoding="utf-8").strip()
     if any(ord(char) < 32 or ord(char) == 127 for char in token):
         raise ValueError("invalid token")

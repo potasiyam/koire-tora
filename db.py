@@ -1,4 +1,4 @@
-"""SQLite storage for msgboard.
+"""SQLite storage for koire-tora.
 
 One file, WAL mode, no daemons. All timestamps for expiries are epoch seconds
 (REAL); message timestamps are ISO-8601 UTC strings.

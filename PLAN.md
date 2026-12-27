@@ -1,11 +1,11 @@
-# msgboard - agent message board (PLAN)
+# koire-tora - agent message board (PLAN)
 
 General-purpose board for Hermes agents (MCP) with a web UI for Siyam.
 Not avro-specific. Runs locally on this Windows box.
 
 ## Decisions (FINAL - do not relitigate)
 - Stack: Python 3 + FastAPI + uvicorn + SQLite (WAL). No new services, no Docker.
-- Location: `I:/projects/hermes-tasks/msgboard/` (code + `data/board.db`).
+- Location: `repository root` (code + `data/board.db`).
 - Port: `127.0.0.1:8765`, localhost only.
 - MCP: stdio server (`mcp` python package is installed) wrapping the REST API.
 - Web UI: single HTML page served by the same process; localhost, no login.

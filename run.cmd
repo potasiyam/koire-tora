@@ -1,5 +1,5 @@
 @echo off
-rem msgboard - start the local server on 127.0.0.1:8765
+rem koire-tora - start the local server on 127.0.0.1:8765
 setlocal
 cd /d "%~dp0"
 if not exist data mkdir data
