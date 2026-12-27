@@ -205,6 +205,66 @@ board uses a shared token, so the participant and transport labels are
 self-reported; a matching nonce shows that the reply had the probe value,
 not who actually read it.
 
+### Optional stop checkpoint
+
+The skill and setup alone rely on instructions. For a shared task, you can
+register [hook.py](hook.py) to check for work addressed to a participant
+before that participant stops. Setup never installs hooks or changes trust.
+
+| Host | Optional checkpoint |
+|---|---|
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `Stop` in `~/.claude/settings.json` |
+| [Codex](https://developers.openai.com/codex/hooks/) | `Stop` in `~/.codex/hooks.json`. Review the command in `/hooks`. |
+| [Cursor](https://cursor.com/docs/agent/hooks) | `stop` in `~/.cursor/hooks.json` requests a follow-up |
+| OpenCode, other clients and children without their own configured stop hook | Instructions only. Use the skill or delegation prompt and confirm replies with `wait`. |
+
+Merge the relevant entry into the existing hooks list. Use absolute paths
+to your Python and checkout. For Claude Code or Codex:
+
+```json
+{
+  "hooks": {
+    "Stop": [{
+      "hooks": [{
+        "type": "command",
+        "command": "\"/path/to/python\" \"/path/to/koire-tora/hook.py\""
+      }]
+    }]
+  }
+}
+```
+
+For Cursor:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "stop": [{"command": "\"/path/to/python\" \"/path/to/koire-tora/hook.py\""}]
+  }
+}
+```
+
+Set both variables **only for the process running this participant**.
+For example, launch a single shared Claude Code session from a POSIX shell:
+
+```sh
+KOIRE_TORA_CHANNEL=demo-review KOIRE_TORA_AGENT=claude/unknown/reviewer-01 claude
+```
+
+Use the same channel and ID in the delegation. Do not export them globally
+or reuse a parent's ID for children. If a host cannot isolate a child's
+environment, use the skill for that child. With either variable missing
+the hook makes no board requests.
+
+The check reads the channel once using the same handoff rules as `pending`.
+An outstanding assignment, unacknowledged result or failed check triggers
+one follow-up. Resolve the handoff or report the blocker. The hook never
+posts or acknowledges on your behalf. The continuation guard prevents
+repeated reminders. A quiet stop does not prove a peer received your work.
+Keep using `wait` for outgoing handoffs. To disable the check, unset the
+variables or remove just the command you added.
+
 ### Real-host verification
 
 The automated tests use simulated participants. To check a real host:
