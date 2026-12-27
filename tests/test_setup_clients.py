@@ -252,16 +252,20 @@ def test_reinstall_updates_a_stale_interpreter(setup, tmp_path, capsys):
     assert entry["env"] == {"MSGBOARD_TOKEN": secret, "KEEP": "1"}
 
 
-def test_codex_reinstall_keeps_extra_keys(setup, tmp_path, capsys):
+def test_codex_reinstall_keeps_extra_keys(setup, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sys, "executable", str(tmp_path / r"venv\python"))
     assert invoke(setup, tmp_path, "install", "codex") == 0
     cfg = tmp_path / ".codex/config.toml"
     text = cfg.read_text(encoding="utf-8")
-    stale = text.replace(os.path.abspath(sys.executable), "/gone/python", 1)
+    stale = text.replace(json.dumps(os.path.abspath(sys.executable), ensure_ascii=False),
+                         json.dumps("/gone/python"), 1)
     stale = stale.replace(
         setup.TOML_END,
         'startup_timeout_sec = 42\nenv = {MSGBOARD_TOKEN = "SEKRET"}\n' + setup.TOML_END,
     )
     cfg.write_text(stale, encoding="utf-8")
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]["koire-tora"]
+    assert parsed["command"] == "/gone/python"
     assert invoke(setup, tmp_path, "install", "codex", apply=False) == 0
     preview = capsys.readouterr().out
     assert "SEKRET" not in preview
