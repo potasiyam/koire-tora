@@ -43,7 +43,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     history = commands.add_parser(
         "board_history",
-        help="newest messages in one call; --archive reaches any age",
+        help="fetch the newest messages in one call",
+        description=(
+            "After processing pending work, use board_read --since with latest_id "
+            "to follow new messages. If archive_from_head is true, restart with "
+            "--archive and omit --before."
+        ),
     )
     history.add_argument("--channel")
     history.add_argument("--before", type=int,

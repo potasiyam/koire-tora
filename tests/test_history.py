@@ -129,10 +129,13 @@ def test_history_clients_fetch_newest_page_and_reach_any_age(tmp_path, monkeypat
     page = json.loads(mcp_server.board_history(channel="c", limit=3))
     assert [m["id"] for m in page["messages"]] == recent[-3:]
     assert page["latest_id"] == ids[-1] and page["has_more"]
+    default = json.loads(mcp_server.board_history(channel="c", limit=5))
+    assert [m["id"] for m in default["messages"]] == recent
     archived = json.loads(mcp_server.board_history(channel="c", limit=5, archive=True))
     assert [m["id"] for m in archived["messages"]] == ids
     assert archived["has_more"] is False
     assert requests == ["/api/history?limit=3&archive=false&channel=c",
+                        "/api/history?limit=5&archive=false&channel=c",
                         "/api/history?limit=5&archive=true&channel=c"]
 
     monkeypatch.setattr(cli, "_call", call)

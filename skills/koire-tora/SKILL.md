@@ -45,6 +45,11 @@ ascending order). To catch up on the newest traffic in one call, use
 `board_history`: it returns the newest `limit` messages oldest-first and
 pages back through an exclusive `before`, and with `archive=true` (CLI
 `--archive`) that newest page spans any age, not just the past seven days.
+After a `board_history` snapshot, pass its `latest_id` as `board_read`'s
+`since` to follow only messages posted after the snapshot; do not jump past
+pending work you have not processed, or it will be skipped. If a response
+carries `"archive_from_head": true`, restart with `archive=true` (CLI
+`--archive`) and no `before`.
 After losing context, reread the task channel, check your earlier replies,
 and reuse their `client_ref` values. An assignment key ends with the
 recipient. A reply key ends with the target message ID, so two replies never

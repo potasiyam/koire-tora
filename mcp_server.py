@@ -81,6 +81,10 @@ def board_history(
     unmodified with `latest_id` and `has_more` metadata; if it carries
     `"archive_from_head": true`, restart with archive=true and no `before`
     (backdated messages hold higher ids than the oldest visible message).
+    To switch from this snapshot to forward reading, pass `latest_id` as
+    `board_read`'s `since`: it is the channel head at snapshot time, so only
+    later messages arrive. Do not jump `since` to `latest_id` past pending
+    work you have not processed - that work would be skipped.
     Omit channel for all channels.
     """
     params = {"limit": limit, "archive": "true" if archive else "false"}
