@@ -177,3 +177,18 @@ def test_pending_pages_a_long_channel_without_returning_noise(cli, monkeypatch, 
         "/api/messages?since=100&limit=50&channel=c",
         "/api/messages?since=150&limit=50&channel=c",
     ]
+
+
+def test_pending_keeps_a_result_until_the_ack_names_its_author(cli, monkeypatch, capsys):
+    rows = [
+        {"id": 17, "author": "blue", "status": "DONE", "refs": [], "tags": ["to:parent"]},
+        {"id": 18, "author": "parent", "status": "ACK", "refs": ["17"], "tags": ["to:other"]},
+    ]
+    monkeypatch.setattr(cli, "_call", lambda *args, **kwargs: json.dumps(rows))
+    args = ["pending", "--channel", "c", "--agent", "parent"]
+    assert cli.main(args) == 0
+    assert [row["id"] for row in json.loads(capsys.readouterr().out)] == [17]
+
+    rows.append({"id": 19, "author": "parent", "status": "ACK", "refs": ["17"], "tags": ["to:blue"]})
+    assert cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == []

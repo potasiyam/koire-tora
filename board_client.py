@@ -116,12 +116,18 @@ def _is_open(row, replies):
 
 
 def note_handoff(index, row, agent):
-    """Keep reply statuses and unresolved messages addressed to ``agent``."""
+    """Rows must arrive in ID order; keep reply statuses only for open handoffs."""
     if row["author"] == agent and row["status"] and "via:relay" not in row["tags"]:
         for ref in row["refs"]:
+            if ref not in index["open"]:
+                continue
+            handoff = index["open"][ref]
+            if row["status"] == "ACK" and f"to:{handoff['author']}" not in row["tags"]:
+                continue
             index["replies"].setdefault(ref, set()).add(row["status"])
-            if ref in index["open"] and not _is_open(index["open"][ref], index["replies"]):
+            if not _is_open(handoff, index["replies"]):
                 del index["open"][ref]
+                del index["replies"][ref]
     if f"to:{agent}" in row["tags"] and "kind:probe" not in row["tags"]:
         key = str(row["id"])
         if _is_open(row, index["replies"]):

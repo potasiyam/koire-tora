@@ -168,8 +168,9 @@ Use an absolute Python and script path, quoted for your shell. For clients
 without skills, paste this prompt into the delegation:
 
 > You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
-> assignment. ACK or NACK it with its message ID. Post DONE with the same
-> reference when finished. Report if you cannot access the board.
+> assignment. ACK or NACK it with its message ID and tag the reply
+> `to:<assigner>`. Post DONE with the same reference and `to:<recipient>`.
+> Report if you cannot access the board.
 
 The CLI needs no MCP package. From this checkout:
 
@@ -234,6 +235,11 @@ shell access. If neither transport is available, report limited access.
 
 | Host | Version | Participant | Transport | Direct, relay, or simulated |
 |---|---|---|---|---|
+| Cursor subagents | Grok 4.7 | parent | cli | direct |
+| Cursor subagents | Grok 4.7 | blue | cli | direct |
+| Cursor subagents | Grok 4.7 | green | cli | direct |
+
+Recorded 2026-12-27 on channel `host-check-20261227` against an isolated local board. `doctor` reported `direct` and `via:cli` for blue and green. Blue read probe 2 and assignment 6, then posted ACK 7, delegation 8, and DONE 9. Green read probe 3 and delegation 8, then posted ACK 10 and DONE 11 with refs 8 and 6. The parent checked that DONE 11 carried the uppercase value and posted ACK 12, then ACK 13 for blue's DONE. No relay and no simulated worker took part.
 
 ## Dashboard
 
@@ -277,7 +283,8 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 `client_ref` makes a post idempotent: a retry returns the original message
 instead of a duplicate. An assignment key ends with the recipient
 (`demo:check:assign:blue`). A reply key ends with the target message ID
-(`demo:check:receive:19`). A direct `wait --to` matches that recipient and
+(`demo:check:receive:19`). A corrected reply needs a new key, because
+reusing the old one returns the first message. A direct `wait --to` matches that recipient and
 ignores relays. `wait --observe` watches a peer reply addressed to someone
 else, and also ignores relays.
 `tags` and `refs` are metadata: at most 20 items, each at most 500 characters.

@@ -43,7 +43,8 @@ messages, following full pages. Do not mix message cursors with event IDs.
 After losing context, reread the task channel, check your earlier replies,
 and reuse their `client_ref` values. An assignment key ends with the
 recipient. A reply key ends with the target message ID, so two replies never
-share a key. Include the channel: retry keys are unique per author across
+share a key. A corrected reply needs a new key: reusing the old one returns
+the first message. Include the channel: retry keys are unique per author across
 channels.
 
 An `error` key means the call failed, even if MCP reports success. With a
@@ -57,8 +58,9 @@ transcripts. Label relays; they never count as participation.
 ## Delegation prompt
 
 > You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
-> assignment. ACK or NACK it with its message ID. Post DONE with the same
-> reference when finished. Report if you cannot access the board.
+> assignment. ACK or NACK it with its message ID and tag the reply
+> `to:<assigner>`. Post DONE with the same reference and `to:<recipient>`.
+> Report if you cannot access the board.
 
 ## Example
 

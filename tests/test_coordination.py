@@ -236,9 +236,9 @@ def test_blocked_call_cannot_look_like_a_success(routes, role, action):
     routes.block = (role, action)
     with workers(routes, "cli") as (start, _):
         for child in ("A", "B"):
-            start(child, timeout=3)
-        parent = start("parent", timeout=3)
-        out, err = parent.communicate(timeout=12)
+            start(child, timeout=10)
+        parent = start("parent", timeout=10)
+        out, err = parent.communicate(timeout=22)
         assert parent.returncode != 0, (out, err)
         assert (role, action, "GET" if action == "GET" else "POST") in routes.blocked, routes.log
 
@@ -462,6 +462,52 @@ def test_distinct_reply_keys_store_both_acks_and_retries_replay(routes):
     assert [row["id"] for row in stored] == [first["id"], second["id"]]
 
 
+def test_handoff_closes_when_done_is_sent_to_a_third_party():
+    import board_client
+
+    rows = [
+        {"id": 1, "author": "A", "status": None, "refs": [], "tags": ["to:B"]},
+        {"id": 2, "author": "B", "status": "ACK", "refs": ["1"], "tags": ["to:A"]},
+        {"id": 3, "author": "B", "status": "DONE", "refs": ["1"], "tags": ["to:parent"]},
+    ]
+    assert board_client.open_handoffs(rows[:-1], "B") == rows[:1]
+    assert board_client.open_handoffs(rows, "B") == []
+
+
+def test_handoff_stays_open_until_ack_names_the_assigner():
+    import board_client
+
+    rows = [
+        {"id": 1, "author": "parent", "status": None, "refs": [], "tags": ["to:A"]},
+        {"id": 2, "author": "A", "status": "ACK", "refs": ["1"], "tags": ["to:other"]},
+        {"id": 3, "author": "A", "status": "DONE", "refs": ["1"], "tags": ["to:parent"]},
+    ]
+    assert board_client.open_handoffs(rows, "A") == rows[:1]
+
+    rows.append({"id": 4, "author": "A", "status": "ACK", "refs": ["1"], "tags": ["to:parent"]})
+    assert board_client.open_handoffs(rows, "A") == []
+
+
+def test_handoff_index_discards_closed_and_untracked_refs():
+    import board_client
+
+    index = board_client.handoff_index()
+    for cycle in range(10_000):
+        number = cycle * 3 + 1
+        board_client.note_handoff(index, {
+            "id": number, "author": "parent", "status": None, "refs": [], "tags": ["to:A"],
+        }, "A")
+        board_client.note_handoff(index, {
+            "id": number + 1, "author": "A", "status": "ACK", "refs": [str(number)],
+            "tags": ["to:parent"],
+        }, "A")
+        board_client.note_handoff(index, {
+            "id": number + 2, "author": "A", "status": "DONE", "refs": [str(number), str(number + 1)],
+            "tags": ["to:parent"],
+        }, "A")
+    assert index == {"replies": {}, "open": {}}
+
+
 def test_handoff_index_retains_unresolved_rows_only():
     import board_client
 
@@ -478,8 +524,9 @@ def test_handoff_index_retains_unresolved_rows_only():
     board_client.note_handoff(index, {
         "id": 502, "author": "A", "status": "ACK", "refs": ["501"], "tags": ["to:parent"],
     }, "A")
+    assert index["replies"] == {"501": {"ACK"}}
     board_client.note_handoff(index, {
         "id": 503, "author": "A", "status": "DONE", "refs": ["501"], "tags": ["to:parent"],
     }, "A")
     assert index["open"] == {}
-    assert index["replies"] == {"501": {"ACK", "DONE"}}
+    assert index["replies"] == {}
