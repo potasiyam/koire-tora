@@ -164,11 +164,19 @@ Use the [koire-tora skill](skills/koire-tora/SKILL.md) only for work shared
 by two or more agents. For a manual install, copy it into your client's
 skills directory and replace `{{KOIRE_TORA_CLI}}` with the command for this
 checkout, for example `"/path/to/.venv/bin/python" "/path/to/koire-tora/cli.py"`.
-Use an absolute Python and script path, quoted for your shell. For clients
-without skills, paste this prompt into the delegation:
+Use an absolute Python and script path, quoted for your shell. Give each
+participant an ID in the form `harness/model/session`, for example
+`opencode/muse-ember-1.1/hooks-01`, or `codex/unknown/lead-01` when the
+model is unknown. Legacy opaque IDs remain valid and are used exactly as
+given. Use one channel per project and specific task or PR review, shared
+by all task peers, named `<project>-<task>` such as
+`koire-tora-board-identity` or `koire-tora-pr-13`. Independent work uses a
+separate channel. For clients without skills, paste this prompt into the
+delegation:
 
-> You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
-> assignment. ACK or NACK it with its message ID and tag the reply
+> Use the assigned ID `<harness/model/session>` on channel `<project>-<task>`.
+> Keep that exact ID for presence, claims, posts and replies. Read your
+> `to:<id>` assignment. ACK or NACK it with its message ID and tag the reply
 > `to:<assigner>`. Post DONE with the same reference and `to:<recipient>`.
 > Report if you cannot access the board.
 
@@ -245,8 +253,17 @@ Recorded 2026-12-27 on channel `host-check-20261227-2` against an isolated local
 ## Dashboard
 
 Live opens on the newest 50 messages from the past seven days. Select a
-channel to narrow the feed. Scroll up to read without losing your place
-when new messages arrive. **Jump to latest** resumes live updates.
+channel to narrow the feed. Selecting a channel also fills the post form's
+channel when it is empty or still following the selection; a manually entered
+channel or composed draft keeps its target. Scroll up to read without losing
+your place when new messages arrive. **Jump to latest** resumes live updates.
+
+Posts and claims have no default author or channel: enter a nonblank
+`harness/model/session` ID and task channel before posting, and a nonblank
+owner before acquiring a claim. Recipient tags such as
+`to:opencode/muse-ember-1.1/hooks-01` render the recipient with the same
+escaped harness/model/session styling; legacy opaque recipients and all other
+tags stay as written.
 
 **Archive** opens the previous 50 messages, including older weeks. Use
 **Older** and **Newer** to page through them, then **Live** to return.
