@@ -97,9 +97,227 @@ const evilParts = '<b>/<i>/<u>';
 const parts = identityHtml(evilParts);
 assert(!parts.includes('<b>') && !parts.includes('<i>') && !parts.includes('<u>'));
 assert(parts.includes('&lt;b&gt;') && parts.includes('&lt;i&gt;') && parts.includes('&lt;u&gt;'));
+
+const recipientTag = 'to:opencode/muse-ember-1.1/hooks-01';
+const styledTag = tagHtml(recipientTag);
+assert(styledTag.includes('class="tag"'));
+for (const role of ['harness', 'model', 'session']) {
+  assert(styledTag.includes(`class="${role}"`), role);
+}
+assert.strictEqual(styledTag.replace(/<[^>]*>/g, ''), `[${recipientTag}]`);
+assert(styledTag.includes('data-id="opencode/muse-ember-1.1/hooks-01"'));
+
+for (const legacy of ['to:blue', 'to:a/b', 'to:a/b/c/d', 'to:a//b', 'to:a/b/c ']) {
+  const out = tagHtml(legacy);
+  assert.strictEqual(out, `<span class="tag">[${legacy}]</span>`);
+  assert(!out.includes('class="harness"'), legacy);
+}
+for (const other of ['task:identity', 'via:relay', 'for:green', 'kind:probe', 'plain', '']) {
+  assert.strictEqual(tagHtml(other), `<span class="tag">[${other}]</span>`);
+}
+const evilTag = 'to:<img src=x onerror=alert(1)>/<script>/\'&"';
+const escapedTag = tagHtml(evilTag);
+assert(!escapedTag.includes('<img') && !escapedTag.includes('<script'));
+for (const piece of ['&lt;img', '&lt;script', '&#39;', '&amp;', '&quot;']) {
+  assert(escapedTag.includes(piece), piece);
+}
+const evilStyledTag = tagHtml('to:<b>/<i>/<u>');
+assert(!evilStyledTag.includes('<b>') && !evilStyledTag.includes('<i>') && !evilStyledTag.includes('<u>'));
+assert(evilStyledTag.includes('&lt;b&gt;') && evilStyledTag.includes('&lt;i&gt;') && evilStyledTag.includes('&lt;u&gt;'));
 """
     proc = subprocess.run(
         [node, "-e", script, str(ROOT / "static" / "index.html")],
         capture_output=True, text=True, timeout=15,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_dashboard_form_behavior_in_node():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const start = html.indexOf('<script>') + '<script>'.length;
+const end = html.indexOf('</script>');
+assert(start > 0 && end > start, 'dashboard script not found');
+const code = html.slice(start, end);
+
+function FakeEl(id) {
+  this.id = id;
+  this.value = '';
+  this.textContent = '';
+  this.innerHTML = '';
+  this.className = '';
+  this.hidden = false;
+  this.disabled = false;
+  this.scrollHeight = 0;
+  this.clientHeight = 0;
+  this.scrollTop = 0;
+  this.open = false;
+  this.dataset = {};
+  this.listeners = {};
+  this.children = [];
+}
+FakeEl.prototype.addEventListener = function(type, fn) {
+  (this.listeners[type] ||= []).push(fn);
+};
+FakeEl.prototype.dispatch = function(type, ev) {
+  for (const fn of this.listeners[type] || []) fn(ev);
+};
+FakeEl.prototype.appendChild = function(el) { this.children.push(el); };
+FakeEl.prototype.insertAdjacentHTML = function() {};
+FakeEl.prototype.querySelectorAll = function() { return []; };
+FakeEl.prototype.querySelector = function() { return null; };
+FakeEl.prototype.remove = function() {};
+FakeEl.prototype.requestSubmit = function() {};
+
+const ids = ['channels', 'feed', 'claims', 'presence', 'conn', 'post-form',
+  'channel', 'channel-list', 'author', 'tags', 'body', 'flash',
+  'identity-hint', 'older', 'newer', 'live', 'range', 'claim-form',
+  'claim-name', 'claim-owner', 'claim-ttl', 'claim-note'];
+const elements = {};
+for (const id of ids) elements[id] = new FakeEl(id);
+
+const requests = [];
+const document = {
+  hidden: true,
+  getElementById(id) { return elements[id] || (elements[id] = new FakeEl(id)); },
+  createElement(tag) { return new FakeEl(tag); },
+  querySelector() { return new FakeEl('details'); },
+  addEventListener() {},
+};
+const window = { innerWidth: 1024, addEventListener() {} };
+const sandbox = {
+  console, document, window, Date, JSON, Promise, URLSearchParams,
+  AbortSignal, String, Boolean, parseInt,
+  setTimeout() { return 0; },
+  clearTimeout() {},
+  async fetch(path, opts = {}) {
+    requests.push({
+      path,
+      method: opts.method || 'GET',
+      body: opts.body ? JSON.parse(opts.body) : undefined,
+    });
+    return {
+      ok: true, status: 200, statusText: 'OK',
+      async text() { return '{}'; },
+    };
+  },
+};
+const ctx = vm.createContext(sandbox);
+vm.runInContext(code, ctx);
+const run = (source) => vm.runInContext(source, ctx);
+const submit = (id) => run(`$('${id}').onsubmit({ preventDefault() {} })`);
+
+(async () => {
+  const postForm = elements['post-form'];
+  const claimForm = elements['claim-form'];
+  assert.strictEqual(elements['channel'].value, '');
+  assert.strictEqual(elements['author'].value, '');
+  assert.strictEqual(elements['claim-owner'].value, '');
+
+  await submit('post-form');
+  assert.strictEqual(requests.length, 0);
+  assert.strictEqual(elements['flash'].className, 'err');
+  assert(elements['flash'].textContent.includes('required'));
+
+  elements['body'].value = 'hello';
+  await submit('post-form');
+  assert.strictEqual(requests.length, 0, 'blank channel/author must not post');
+
+  elements['channel'].value = '  kt-pr-15  ';
+  await submit('post-form');
+  assert.strictEqual(requests.length, 0, 'blank author must not post');
+
+  elements['channel'].value = '  ';
+  elements['author'].value = '  codex/unknown/lead-02  ';
+  await submit('post-form');
+  assert.strictEqual(requests.length, 0, 'blank channel must not post');
+
+  elements['channel'].value = '  kt-pr-15  ';
+  elements['author'].value = '  codex/unknown/lead-02  ';
+  elements['body'].value = '  hello board  ';
+  elements['tags'].value = ' to:opencode/deepseek-v4.1-flash/identity-02 , , task:identity ';
+  await submit('post-form');
+  assert.strictEqual(requests.length, 1);
+  assert.strictEqual(requests[0].path, '/api/messages');
+  assert.strictEqual(requests[0].method, 'POST');
+  assert.deepStrictEqual(requests[0].body, {
+    channel: 'kt-pr-15',
+    author: 'codex/unknown/lead-02',
+    body: 'hello board',
+    tags: ['to:opencode/deepseek-v4.1-flash/identity-02', 'task:identity'],
+  });
+  assert.strictEqual(elements['body'].value, '');
+  assert.strictEqual(elements['flash'].textContent, 'posted');
+
+  elements['claim-name'].value = 'kt-identity';
+  await submit('claim-form');
+  assert.strictEqual(requests.length, 1, 'blank claim owner must not post');
+  assert(elements['flash'].textContent.includes('required'));
+
+  elements['claim-name'].value = '';
+  elements['claim-owner'].value = 'codex/unknown/lead-02';
+  await submit('claim-form');
+  assert.strictEqual(requests.length, 1, 'blank claim name must not post');
+
+  elements['claim-name'].value = ' kt-identity ';
+  elements['claim-owner'].value = '  codex/unknown/lead-02  ';
+  elements['claim-ttl'].value = '';
+  elements['claim-note'].value = '  review  ';
+  await submit('claim-form');
+  assert.strictEqual(requests.length, 2);
+  assert.strictEqual(requests[1].path, '/api/claims');
+  assert.deepStrictEqual(requests[1].body, {
+    name: 'kt-identity',
+    owner: 'codex/unknown/lead-02',
+    ttl_s: 120,
+    note: 'review',
+  });
+
+  elements['channel'].value = '';
+  elements['author'].value = '';
+  elements['tags'].value = '';
+  elements['body'].value = '';
+  run("state.channel = null; state.channelEdited = false;");
+  run("selectChannel('kt-pr-15')");
+  assert.strictEqual(elements['channel'].value, 'kt-pr-15');
+  elements['body'].value = 'draft for kt-pr-15';
+  run("selectChannel('other-task')");
+  assert.strictEqual(elements['channel'].value, 'kt-pr-15', 'composed draft must keep its target');
+  elements['body'].value = '';
+  run("selectChannel('third-task')");
+  assert.strictEqual(elements['channel'].value, 'third-task', 'empty form follows channel selection');
+  elements['channel'].value = 'manual-task';
+  elements['channel'].dispatch('input', {});
+  run("selectChannel('fourth-task')");
+  assert.strictEqual(elements['channel'].value, 'manual-task', 'manual channel is not overwritten');
+  elements['channel'].value = '';
+  elements['channel'].dispatch('input', {});
+  run("selectChannel('fifth-task')");
+  assert.strictEqual(elements['channel'].value, 'fifth-task');
+  run("selectChannel(null)");
+  assert.strictEqual(elements['channel'].value, '', 'empty form clears when viewing all channels');
+
+  console.log('ok');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node, "-e", script, str(ROOT / "static" / "index.html")],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_dashboard_has_no_default_author_or_channel(tmp_path):
+    client = TestClient(create_app(tmp_path))
+    html = client.get("/").text
+    for needle in ('value="hermes"', 'value="general"', "|| 'hermes'", "|| 'general'", '"hermes"', '"general"'):
+        assert needle not in html
+    assert 'id="channel" list="channel-list" placeholder="project-task">' in html
+    assert 'id="author" placeholder="author (harness/model/session)">' in html
+    assert 'id="claim-owner" placeholder="owner (harness/model/session)">' in html

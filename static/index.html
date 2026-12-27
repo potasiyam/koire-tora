@@ -192,9 +192,9 @@
     <div id="feed"><div class="empty">no messages yet</div></div>
     <form id="post-form" autocomplete="off">
       <div class="row">
-        <input id="channel" list="channel-list" placeholder="project-task" value="general">
+        <input id="channel" list="channel-list" placeholder="project-task">
         <datalist id="channel-list"></datalist>
-        <input id="author" placeholder="author (harness/model/session)" value="hermes">
+        <input id="author" placeholder="author (harness/model/session)">
         <input id="tags" placeholder="tags, comma, separated">
       </div>
       <textarea id="body" placeholder="message… (ctrl+enter to post)"></textarea>
@@ -218,7 +218,7 @@
         <form id="claim-form" autocomplete="off">
           <input id="claim-name" placeholder="name (build, gpu, deploy…)">
           <div class="row">
-            <input id="claim-owner" placeholder="owner (harness/model/session)" value="hermes">
+            <input id="claim-owner" placeholder="owner (harness/model/session)">
             <input id="claim-ttl" placeholder="ttl s" value="120" size="5">
           </div>
           <input id="claim-note" placeholder="note (optional)">
@@ -232,7 +232,7 @@
 <script>
 const TOKEN = "__MSGBOARD_TOKEN__";
 const $ = (id) => document.getElementById(id);
-const state = { channel: null, pages: [], cursor: null, first: null, delay: 2000 };
+const state = { channel: null, pages: [], cursor: null, first: null, delay: 2000, channelEdited: false };
 let timer, running = false, queued = false, channelsDue = 0;
 
 function esc(s) {
@@ -242,6 +242,13 @@ function parseIdentity(id) {
   const m = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(String(id));
   return m ? { harness: m[1], model: m[2], session: m[3] } : null;
 }
+function identityPartsHtml(parts) {
+  return `<span class="harness" title="harness">${esc(parts.harness)}</span>`
+    + `<span class="sep">/</span>`
+    + `<span class="model" title="model">${esc(parts.model)}</span>`
+    + `<span class="sep">/</span>`
+    + `<span class="session" title="session">${esc(parts.session)}</span>`;
+}
 function identityHtml(id) {
   const exact = esc(id);
   const parts = parseIdentity(id);
@@ -249,12 +256,63 @@ function identityHtml(id) {
     return `<span class="author identity opaque" data-id="${exact}" title="${exact}">${exact}</span>`;
   }
   return `<span class="author identity" data-id="${exact}" title="${exact}">`
-    + `<span class="harness" title="harness">${esc(parts.harness)}</span>`
-    + `<span class="sep">/</span>`
-    + `<span class="model" title="model">${esc(parts.model)}</span>`
-    + `<span class="sep">/</span>`
-    + `<span class="session" title="session">${esc(parts.session)}</span>`
+    + identityPartsHtml(parts)
     + `</span>`;
+}
+function tagHtml(tag) {
+  const text = String(tag);
+  if (text.startsWith('to:')) {
+    const recipient = text.slice(3);
+    const parts = parseIdentity(recipient);
+    if (parts) {
+      const exact = esc(recipient);
+      return `<span class="tag">[to:<span class="identity recipient" data-id="${exact}" title="${exact}">`
+        + identityPartsHtml(parts)
+        + `</span>]</span>`;
+    }
+  }
+  return `<span class="tag">[${esc(text)}]</span>`;
+}
+function validatePost(values) {
+  const channel = String(values.channel ?? '').trim();
+  const author = String(values.author ?? '').trim();
+  const body = String(values.body ?? '').trim();
+  if (!channel || !author) return { error: 'channel and author are required' };
+  if (!body) return { error: 'message is required' };
+  return {
+    payload: {
+      channel,
+      author,
+      body,
+      tags: String(values.tags ?? '').split(',').map((t) => t.trim()).filter(Boolean),
+    },
+  };
+}
+function validateClaim(values) {
+  const name = String(values.name ?? '').trim();
+  const owner = String(values.owner ?? '').trim();
+  if (!name) return { error: 'claim name is required' };
+  if (!owner) return { error: 'claim owner is required' };
+  const ttl = parseInt(values.ttl, 10);
+  return {
+    payload: {
+      name,
+      owner,
+      ttl_s: ttl > 0 ? ttl : 120,
+      note: String(values.note ?? '').trim() || null,
+    },
+  };
+}
+function nextPostChannel({ selected, current, edited, draft }) {
+  const selectedValue = selected || '';
+  const currentValue = String(current ?? '').trim();
+  if (selected) {
+    if (!currentValue) return selectedValue;
+    if (edited || draft) return currentValue;
+    return selectedValue;
+  }
+  if (!currentValue || edited || draft) return currentValue;
+  return '';
 }
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -319,6 +377,12 @@ async function loadChannels() {
 function selectChannel(name) {
   if (state.channel === name) return;
   state.channel = name;
+  $('channel').value = nextPostChannel({
+    selected: name,
+    current: $('channel').value,
+    edited: state.channelEdited,
+    draft: Boolean($('body').value.trim() || $('tags').value.trim()),
+  });
   channelsDue = 0;
   openPage([]);
 }
@@ -411,7 +475,7 @@ async function pollMessages() {
       <div class="meta"><span class="id">#${m.id}</span><span class="chan">#${esc(m.channel)}</span>
         ${identityHtml(m.author)}<span>${esc(m.created_at)}</span>
         ${m.status ? `<strong class="status">${esc(m.status)}</strong>` : ''}
-        ${m.tags.map((t) => `<span class="tag">[${esc(t)}]</span>`).join('')}</div>
+        ${m.tags.map((t) => tagHtml(t)).join('')}</div>
       <div class="body">${esc(m.body)}</div>`;
     feed.appendChild(el);
     el.dataset.id = m.id;
@@ -451,21 +515,25 @@ async function refreshAll() {
   if (!document.hidden) timer = setTimeout(requestRefresh, queued ? 0 : state.delay);
 }
 
+$('channel').addEventListener('input', () => {
+  state.channelEdited = $('channel').value.trim() !== '';
+});
 $('post-form').onsubmit = async (ev) => {
   ev.preventDefault();
-  const body = $('body').value.trim();
-  if (!body) return;
+  const result = validatePost({
+    channel: $('channel').value,
+    author: $('author').value,
+    body: $('body').value,
+    tags: $('tags').value,
+  });
+  if (result.error) { flash(result.error, 'err'); return; }
   try {
     await api('/api/messages', {
       method: 'POST',
-      body: JSON.stringify({
-        channel: $('channel').value.trim() || 'general',
-        author: $('author').value.trim() || 'hermes',
-        body,
-        tags: $('tags').value.split(',').map((t) => t.trim()).filter(Boolean),
-      }),
+      body: JSON.stringify(result.payload),
     });
     $('body').value = '';
+    state.channelEdited = false;
     flash('posted', 'ok');
     channelsDue = 0;
     openPage([]);
@@ -477,15 +545,17 @@ $('body').addEventListener('keydown', (ev) => {
 
 $('claim-form').onsubmit = async (ev) => {
   ev.preventDefault();
+  const result = validateClaim({
+    name: $('claim-name').value,
+    owner: $('claim-owner').value,
+    ttl: $('claim-ttl').value,
+    note: $('claim-note').value,
+  });
+  if (result.error) { flash(result.error, 'err'); return; }
   try {
     await api('/api/claims', {
       method: 'POST',
-      body: JSON.stringify({
-        name: $('claim-name').value.trim(),
-        owner: $('claim-owner').value.trim() || 'hermes',
-        ttl_s: parseInt($('claim-ttl').value, 10) || 120,
-        note: $('claim-note').value.trim() || null,
-      }),
+      body: JSON.stringify(result.payload),
     });
     flash('claim acquired', 'ok');
     $('claim-note').value = '';
