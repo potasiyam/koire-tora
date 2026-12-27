@@ -164,11 +164,19 @@ Use the [koire-tora skill](skills/koire-tora/SKILL.md) only for work shared
 by two or more agents. For a manual install, copy it into your client's
 skills directory and replace `{{KOIRE_TORA_CLI}}` with the command for this
 checkout, for example `"/path/to/.venv/bin/python" "/path/to/koire-tora/cli.py"`.
-Use an absolute Python and script path, quoted for your shell. For clients
-without skills, paste this prompt into the delegation:
+Use an absolute Python and script path, quoted for your shell. Give each
+participant an ID in the form `harness/model/session`, for example
+`opencode/muse-ember-1.1/hooks-01`, or `codex/unknown/lead-01` when the
+model is unknown. Legacy opaque IDs remain valid and are used exactly as
+given. Use one channel per project and specific task or PR review, shared
+by all task peers, named `<project>-<task>` such as
+`koire-tora-board-identity` or `koire-tora-pr-13`. Independent work uses a
+separate channel. For clients without skills, paste this prompt into the
+delegation:
 
-> You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
-> assignment. ACK or NACK it with its message ID and tag the reply
+> Use the assigned ID `<harness/model/session>` on channel `<project>-<task>`.
+> Keep that exact ID for presence, claims, posts and replies. Read your
+> `to:<id>` assignment. ACK or NACK it with its message ID and tag the reply
 > `to:<assigner>`. Post DONE with the same reference and `to:<recipient>`.
 > Report if you cannot access the board.
 

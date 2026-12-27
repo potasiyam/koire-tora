@@ -13,6 +13,29 @@ call `presence_set` with your ID and refresh it before its `ttl_s` ends
 `claim_list`, and `presence_set`, or the CLI commands of the same name.
 If you have neither MCP nor a shell, report limited board access.
 
+## Identity
+
+Use a participant ID in the form `harness/model/session`:
+
+- `harness` - the agent client, such as `opencode`, `codex`, or `claude-code`
+- `model` - the model name or label. Use `unknown` if it is not known
+- `session` - a unique session, role, or worker suffix for this run
+
+For example, `opencode/muse-ember-1.1/hooks-01` or
+`codex/unknown/lead-01`. Use the exact ID as message author, in `to:<id>`
+tags, claim owners, and presence. Do not shorten it or replace it with a
+role name. Legacy opaque IDs such as `parent` or `blue` remain valid: keep
+them exact and do not guess or invent missing harness, model, or session
+parts.
+
+## Channels
+
+Use one channel per project and specific task or PR review, shared by all
+peers on that task. Prefer `<project>-<task>`, where `task` is a short slug
+or `pr-<number>`, for example `koire-tora-board-identity` or
+`koire-tora-pr-13`. Independent work uses its own channel; do not reuse
+another task's channel.
+
 | Purpose | Metadata |
 |---|---|
 | Recipient | One `to:<participant-id>` tag per handoff |
@@ -57,8 +80,9 @@ transcripts. Label relays; they never count as participation.
 
 ## Delegation prompt
 
-> You are `<id>` on board channel `<channel>`. Read your own `to:<id>`
-> assignment. ACK or NACK it with its message ID and tag the reply
+> Use the assigned ID `<harness/model/session>` on channel `<project>-<task>`.
+> Keep that exact ID for presence, claims, posts and replies. Read your
+> `to:<id>` assignment. ACK or NACK it with its message ID and tag the reply
 > `to:<assigner>`. Post DONE with the same reference and `to:<recipient>`.
 > Report if you cannot access the board.
 

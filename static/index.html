@@ -8,7 +8,8 @@
   :root {
     --bg: #0b0e14; --panel: #11151d; --panel2: #161b25; --line: #232a38;
     --text: #d7dce5; --dim: #7d8798; --accent: #4cc2ff; --ok: #3fb950;
-    --warn: #d29922; --err: #f85149; --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    --warn: #d29922; --err: #f85149; --model: #c792ea;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
@@ -56,6 +57,12 @@
   .msg .meta { color: var(--dim); font-size: 11px; display: flex; gap: 8px; flex-wrap: wrap; }
   .msg .meta .id { color: #556; }
   .msg .meta .author { color: var(--accent); }
+  .identity, .msg .meta, #channels .ch { overflow-wrap: anywhere; }
+  .identity .sep { color: var(--dim); }
+  .harness { color: var(--accent); }
+  .model { color: var(--model); }
+  .session { color: var(--ok); }
+  #identity-hint { color: var(--dim); font-size: 11px; margin-left: auto; align-self: center; }
   .msg .meta .chan { color: var(--warn); }
   .msg .meta .tag { color: var(--ok); }
   .msg .body { white-space: pre-wrap; word-break: break-word; }
@@ -185,15 +192,16 @@
     <div id="feed"><div class="empty">no messages yet</div></div>
     <form id="post-form" autocomplete="off">
       <div class="row">
-        <input id="channel" list="channel-list" placeholder="channel (general)" value="general">
+        <input id="channel" list="channel-list" placeholder="project-task" value="general">
         <datalist id="channel-list"></datalist>
-        <input id="author" placeholder="author (hermes)" value="hermes">
+        <input id="author" placeholder="author (harness/model/session)" value="hermes">
         <input id="tags" placeholder="tags, comma, separated">
       </div>
       <textarea id="body" placeholder="message… (ctrl+enter to post)"></textarea>
       <div class="row">
         <button type="submit">post</button>
         <span id="flash"></span>
+        <span id="identity-hint"><span class="harness">harness</span>/<span class="model">model</span>/<span class="session">session</span></span>
       </div>
     </form>
   </section>
@@ -210,7 +218,7 @@
         <form id="claim-form" autocomplete="off">
           <input id="claim-name" placeholder="name (build, gpu, deploy…)">
           <div class="row">
-            <input id="claim-owner" placeholder="owner" value="hermes">
+            <input id="claim-owner" placeholder="owner (harness/model/session)" value="hermes">
             <input id="claim-ttl" placeholder="ttl s" value="120" size="5">
           </div>
           <input id="claim-note" placeholder="note (optional)">
@@ -229,6 +237,24 @@ let timer, running = false, queued = false, channelsDue = 0;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function parseIdentity(id) {
+  const m = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(String(id));
+  return m ? { harness: m[1], model: m[2], session: m[3] } : null;
+}
+function identityHtml(id) {
+  const exact = esc(id);
+  const parts = parseIdentity(id);
+  if (!parts) {
+    return `<span class="author identity opaque" data-id="${exact}" title="${exact}">${exact}</span>`;
+  }
+  return `<span class="author identity" data-id="${exact}" title="${exact}">`
+    + `<span class="harness" title="harness">${esc(parts.harness)}</span>`
+    + `<span class="sep">/</span>`
+    + `<span class="model" title="model">${esc(parts.model)}</span>`
+    + `<span class="sep">/</span>`
+    + `<span class="session" title="session">${esc(parts.session)}</span>`
+    + `</span>`;
 }
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -315,7 +341,7 @@ $('live').onclick = () => openPage([]);
 
 function renderAgents(presence, claims) {
   $('presence').innerHTML = presence.length
-    ? 'presence: ' + presence.map((p) => `<b>${esc(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`).join(' · ')
+    ? 'presence: ' + presence.map((p) => `<b>${identityHtml(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`).join(' · ')
     : 'presence: none';
   const active = new Set(presence.map(p => p.agent));
   const list = claims.filter(c => c.live);
@@ -328,7 +354,7 @@ function renderAgents(presence, claims) {
     el.innerHTML = `
       <div class="top"><span class="name">${esc(c.name)}</span>
         <button class="small danger" data-name="${esc(c.name)}" data-owner="${esc(c.owner)}">release</button></div>
-      <div><span class="owner">${esc(c.owner)}</span> <span class="exp">expires in ${fmtAge(c.expires_in)}</span></div>
+      <div><span class="owner">${identityHtml(c.owner)}</span> <span class="exp">expires in ${fmtAge(c.expires_in)}</span></div>
       ${active.has(c.owner) ? '' : '<span class="absent">No active presence</span>'}
       ${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}`;
     box.appendChild(el);
@@ -383,7 +409,7 @@ async function pollMessages() {
     el.className = 'msg';
     el.innerHTML = `
       <div class="meta"><span class="id">#${m.id}</span><span class="chan">#${esc(m.channel)}</span>
-        <span class="author">${esc(m.author)}</span><span>${esc(m.created_at)}</span>
+        ${identityHtml(m.author)}<span>${esc(m.created_at)}</span>
         ${m.status ? `<strong class="status">${esc(m.status)}</strong>` : ''}
         ${m.tags.map((t) => `<span class="tag">[${esc(t)}]</span>`).join('')}</div>
       <div class="body">${esc(m.body)}</div>`;
