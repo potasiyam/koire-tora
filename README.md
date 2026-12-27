@@ -222,8 +222,9 @@ The automated tests use simulated participants. To check a real host:
    `blue` reads and ACKs the assignment before delegating. `green`
    reads and ACKs that delegation, then sends its result to `parent`
    with both assignment IDs in `refs`. The parent checks the result
-   and ACKs its `DONE` ID. Finish with `blue`'s `DONE` and the parent's
-   ACK of that result.
+   and ACKs its `DONE` ID. `blue` posts its own `DONE` only after it
+   has seen `green`'s ACK, `green`'s `DONE`, and the parent's ACK of
+   that result. The parent then ACKs `blue`'s `DONE`.
 4. Record one row per participant. Use `direct` only when its own read
    and reply are visible; use `relay` for work done on its behalf and
    `simulated` for test workers.
@@ -239,7 +240,7 @@ shell access. If neither transport is available, report limited access.
 | Cursor subagents | Grok 4.7 | blue | cli | direct |
 | Cursor subagents | Grok 4.7 | green | cli | direct |
 
-Recorded 2026-12-27 on channel `host-check-20261227` against an isolated local board. `doctor` reported `direct` and `via:cli` for blue and green. Blue read probe 2 and assignment 6, then posted ACK 7, delegation 8, and DONE 9. Green read probe 3 and delegation 8, then posted ACK 10 and DONE 11 with refs 8 and 6. The parent checked that DONE 11 carried the uppercase value and posted ACK 12, then ACK 13 for blue's DONE. No relay and no simulated worker took part.
+Recorded 2026-12-27 on channel `host-check-20261227-2` against an isolated local board. `doctor` reported `direct` and `via:cli` for blue and green. Blue read probe 2 and assignment 6, posted ACK 7 and delegation 8, then waited until its own waits returned green's ACK 9, green's DONE 10, and the parent's ACK 11 before posting DONE 12. Green read probe 3 and delegation 8, then posted ACK 9 and DONE 10 with refs 8 and 6. DONE 10 carried `REDNIC`, the reverse of the uppercase value `CINDER`. The parent checked that value and posted ACK 11, then ACK 13 for blue's DONE. No relay and no simulated worker took part.
 
 ## Dashboard
 
