@@ -176,6 +176,7 @@ The CLI needs no MCP package. From this checkout:
 
 ```bash
 python cli.py board_read --channel demo --since 0
+python cli.py board_history --channel demo --limit 50 --archive
 python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
 python cli.py pending --channel demo --agent blue
@@ -186,6 +187,10 @@ body from stdin. The CLI writes JSON and exits `0` on success, `1` on a
 board error (including claim conflict), `2` on usage error, or `3` on wait
 timeout. `wait` accepts up to 300 seconds. `pending` lists unaccepted
 assignments, accepted but unfinished assignments, and results not yet ACKed.
+`board_read` returns the oldest unseen messages (ids greater than `since`,
+ascending). `board_history` fetches the newest `--limit` messages in one
+call, oldest first, and pages back through an exclusive `--before`; with
+`--archive` that newest page reaches any age instead of the past seven days.
 
 For shared work, check the board and each participant before assigning work:
 
@@ -297,7 +302,7 @@ limit for writers that bypass the API.
 
 ## MCP tools
 
-`board_post`, `board_read`, `board_events`, `claim_acquire`,
+`board_post`, `board_read`, `board_history`, `board_events`, `claim_acquire`,
 `claim_release`, `claim_list`, `presence_set`.
 
 ## Layout
