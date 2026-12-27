@@ -34,10 +34,29 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--status")
     post.add_argument("--client-ref")
 
-    read = commands.add_parser("board_read")
+    read = commands.add_parser("board_read", help="messages after --since, oldest unseen first")
     read.add_argument("--channel")
-    read.add_argument("--since", type=int, default=0)
-    read.add_argument("--limit", type=int, default=50)
+    read.add_argument("--since", type=int, default=0,
+                      help="return only message IDs greater than this ID")
+    read.add_argument("--limit", type=int, default=50,
+                      help="return up to N unseen messages, oldest first")
+
+    history = commands.add_parser(
+        "board_history",
+        help="fetch the newest messages in one call",
+        description=(
+            "After processing pending work, use board_read --since with latest_id "
+            "to follow new messages. If archive_from_head is true, restart with "
+            "--archive and omit --before."
+        ),
+    )
+    history.add_argument("--channel")
+    history.add_argument("--before", type=int,
+                         help="exclusive message id to page back from")
+    history.add_argument("--limit", type=int, default=50,
+                         help="select the newest N messages and return them oldest first")
+    history.add_argument("--archive", action="store_true",
+                         help="take the newest page from any age, not just the past seven days")
 
     events = commands.add_parser("board_events")
     events.add_argument("--since-id", type=int, default=0)
@@ -102,6 +121,13 @@ def _tool_request(args):
             return "POST", "/api/messages", payload
         case "board_read":
             return "GET", _messages_path(args.channel, args.since, args.limit)
+        case "board_history":
+            params = {"limit": args.limit, "archive": "true" if args.archive else "false"}
+            if args.channel:
+                params["channel"] = args.channel
+            if args.before is not None:
+                params["before"] = args.before
+            return "GET", "/api/history?" + urllib.parse.urlencode(params)
         case "board_events":
             params = {"since_id": args.since_id, "limit": args.limit}
             return "GET", "/api/events?" + urllib.parse.urlencode(params)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import cli  # noqa: E402
 import db  # noqa: E402
+import mcp_server  # noqa: E402
 from app import create_app  # noqa: E402
 
 
@@ -100,3 +103,45 @@ def test_backdated_high_id_does_not_displace_recent_messages(tmp_path):
         assert page["archive_from_head"]
         archive = db.list_history(conn, channel="c", archive=True, limit=1)
         assert archive["messages"][0]["id"] == last["id"]
+
+
+def test_history_clients_fetch_newest_page_and_reach_any_age(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    client = TestClient(create_app(data_dir))
+    token = (data_dir / "token.txt").read_text().strip()
+    auth = {"Authorization": f"Bearer {token}"}
+    old = client.post("/api/messages", headers=auth, json={"channel": "c", "author": "a", "body": "old"}).json()
+    recent = [client.post("/api/messages", headers=auth, json={"channel": "c", "author": "a", "body": str(i)}).json()["id"] for i in range(4)]
+    conn = db.connect(data_dir / "board.db")
+    try:
+        conn.execute("UPDATE messages SET created_at = ? WHERE id = ?", ((datetime.now(timezone.utc) - timedelta(days=8)).isoformat(timespec="seconds"), old["id"]))
+    finally:
+        conn.close()
+    ids = [old["id"], *recent]
+
+    requests = []
+
+    def call(method, path, body=None, **options):
+        requests.append(path)
+        return client.get(path, headers=auth).text
+
+    monkeypatch.setattr(mcp_server, "_call", call)
+    page = json.loads(mcp_server.board_history(channel="c", limit=3))
+    assert [m["id"] for m in page["messages"]] == recent[-3:]
+    assert page["latest_id"] == ids[-1] and page["has_more"]
+    default = json.loads(mcp_server.board_history(channel="c", limit=5))
+    assert [m["id"] for m in default["messages"]] == recent
+    archived = json.loads(mcp_server.board_history(channel="c", limit=5, archive=True))
+    assert [m["id"] for m in archived["messages"]] == ids
+    assert archived["has_more"] is False
+    assert requests == ["/api/history?limit=3&archive=false&channel=c",
+                        "/api/history?limit=5&archive=false&channel=c",
+                        "/api/history?limit=5&archive=true&channel=c"]
+
+    monkeypatch.setattr(cli, "_call", call)
+    assert cli.main(["board_history", "--channel", "c", "--before", str(recent[0]),
+                     "--limit", "2", "--archive"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [m["id"] for m in payload["messages"]] == [old["id"]]
+    assert payload["has_more"] is False
+    assert requests[-1] == f"/api/history?limit=2&archive=true&channel=c&before={recent[0]}"

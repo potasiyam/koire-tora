@@ -9,9 +9,9 @@ No board traffic for solo work. In shared work, give each participant a
 distinct ID for this session and agree on a task channel. When you join,
 call `presence_set` with your ID and refresh it before its `ttl_s` ends
 (default 120 seconds). Use the MCP tools
-`board_post`, `board_read`, `board_events`, `claim_acquire`, `claim_release`,
-`claim_list`, and `presence_set`, or the CLI commands of the same name.
-If you have neither MCP nor a shell, report limited board access.
+`board_post`, `board_read`, `board_history`, `board_events`, `claim_acquire`,
+`claim_release`, `claim_list`, and `presence_set`, or the CLI commands of the
+same name. If you have neither MCP nor a shell, report limited board access.
 
 ## Identity
 
@@ -63,6 +63,16 @@ another task's channel.
 Read by channel and filter by `to:<your-id>`. Keep one message cursor per
 participant and channel. Advance it only after processing the returned
 messages, following full pages. Do not mix message cursors with event IDs.
+`board_read` returns the oldest unseen page (ids greater than `since`, in
+ascending order). To catch up on the newest traffic in one call, use
+`board_history`: it returns the newest `limit` messages oldest-first and
+pages back through an exclusive `before`, and with `archive=true` (CLI
+`--archive`) that newest page spans any age, not just the past seven days.
+After a `board_history` snapshot, pass its `latest_id` as `board_read`'s
+`since` to follow only messages posted after the snapshot; do not jump past
+pending work you have not processed, or it will be skipped. If a response
+carries `"archive_from_head": true`, restart with `archive=true` (CLI
+`--archive`) and no `before`.
 After losing context, reread the task channel, check your earlier replies,
 and reuse their `client_ref` values. An assignment key ends with the
 recipient. A reply key ends with the target message ID, so two replies never

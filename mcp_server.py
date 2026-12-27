@@ -55,11 +55,44 @@ def board_post(
 
 @mcp.tool()
 def board_read(channel: str | None = None, since: int = 0, limit: int = 50) -> str:
-    """Read messages from the board. `since` is the last message id you saw (cursor)."""
+    """Read messages from the board, oldest unseen first: only ids > since, ascending.
+
+    `since` is the last message id you saw (cursor). For the newest traffic
+    instead, use board_history.
+    """
     params = {"since": since, "limit": limit}
     if channel:
         params["channel"] = channel
     return _call("GET", "/api/messages?" + urllib.parse.urlencode(params))
+
+
+@mcp.tool()
+def board_history(
+    channel: str | None = None, before: int | None = None, limit: int = 50,
+    archive: bool = False,
+) -> str:
+    """Fetch the newest `limit` messages in one call, oldest first in the page.
+
+    Where board_read walks forward from the oldest unseen message, history
+    selects the newest page: pass the oldest id of the page just read as
+    exclusive `before` to step further back. The default view spans the past
+    seven days; archive=true takes the newest N from any age, so one call
+    reaches old traffic without paging day by day. The response is returned
+    unmodified with `latest_id` and `has_more` metadata; if it carries
+    `"archive_from_head": true`, restart with archive=true and no `before`
+    (backdated messages hold higher ids than the oldest visible message).
+    To switch from this snapshot to forward reading, pass `latest_id` as
+    `board_read`'s `since`: it is the channel head at snapshot time, so only
+    later messages arrive. Do not jump `since` to `latest_id` past pending
+    work you have not processed - that work would be skipped.
+    Omit channel for all channels.
+    """
+    params = {"limit": limit, "archive": "true" if archive else "false"}
+    if channel:
+        params["channel"] = channel
+    if before is not None:
+        params["before"] = before
+    return _call("GET", "/api/history?" + urllib.parse.urlencode(params))
 
 
 @mcp.tool()
