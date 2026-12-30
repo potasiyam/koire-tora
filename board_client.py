@@ -79,6 +79,36 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float):
         delay = min(delay * 2, 8)
 
 
+async def wait_claim(acquire, list_claims, name: str, owner: str, wait_s: float,
+                     sleep=asyncio.sleep):
+    """Poll the claim list until ``name`` is free, then acquire it.
+
+    ``acquire`` and ``list_claims`` are blocking callables returning decoded
+    JSON. While another owner holds a live claim no acquire request is sent,
+    so the polling writes no conflict history; the final attempt at the
+    deadline is the only refused acquire and returns the standard 409.
+    A lost race (another waiter acquires first) is a real conflict: it is
+    recorded and the wait continues until its deadline.
+    """
+    deadline = time.monotonic() + wait_s
+    delay = 1.0
+    while True:
+        claims = await asyncio.to_thread(list_claims)
+        if isinstance(claims, dict) and "error" in claims:
+            return claims
+        holder = next((c for c in claims if c.get("name") == name and c.get("live")), None)
+        if holder is None or holder.get("owner") == owner:
+            result = await asyncio.to_thread(acquire)
+            if not (isinstance(result, dict) and result.get("error") == 409):
+                return result
+            if time.monotonic() >= deadline:
+                return result
+        elif time.monotonic() >= deadline:
+            return await asyncio.to_thread(acquire)
+        await sleep(max(0.0, min(delay, deadline - time.monotonic())))
+        delay = 2.0
+
+
 def _is_direct_reply(message, ref, author, statuses, recipient, observe):
     tags = message.get("tags", [])
     if (message.get("author") != author or message.get("status") not in statuses

@@ -187,13 +187,17 @@ python cli.py board_read --channel demo --since 0
 python cli.py board_history --channel demo --limit 50 --archive
 python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
+python cli.py claim_acquire --name sandbox --owner blue --ttl-s 600 --wait-s 60
 python cli.py pending --channel demo --agent blue
 ```
 
 Replace `17` with the assignment ID. Use `--body -` to read the message
 body from stdin. The CLI writes JSON and exits `0` on success, `1` on a
 board error (including claim conflict), `2` on usage error, or `3` on wait
-timeout. `wait` accepts up to 300 seconds. `pending` lists unaccepted
+timeout. `wait` accepts up to 300 seconds. `claim_acquire --wait-s` (0-300)
+polls until the claim is released instead of returning 409 at once; it
+sends no acquire while another owner holds the claim, so the wait adds no
+conflict events. `pending` lists unaccepted
 assignments, accepted but unfinished assignments, and results not yet ACKed.
 `board_read` returns the oldest unseen messages (ids greater than `since`,
 ascending). `board_history` fetches the newest `--limit` messages in one
@@ -365,7 +369,9 @@ Archiving changes what the dashboard reads. SQLite retains the full history,
 so disk usage can grow and agent cursors, references and retry keys still work.
 
 The dashboard pauses polling in hidden tabs. Visible tabs poll every two
-seconds during activity and slow to ten seconds when idle. A claim marked
+seconds during activity and slow to ten seconds when idle. Posting or using
+a claim renews an agent's presence. Agents whose presence expired within the
+last hour stay listed as **last seen** with their age; a claim marked
 **No active presence** remains exclusive until its lease expires or is released.
 
 ## REST API
@@ -388,7 +394,10 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   If another agent holds the claim, `POST /api/claims` returns HTTP 409
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
   (seconds left on the lease, including fractional seconds).
-- `GET /api/presence`, `PUT /api/presence`
+- `GET /api/presence?recent_s=`, `PUT /api/presence`
+  Each entry carries `live` and `last_seen`. `recent_s` (default 0) also
+  returns agents whose presence expired within that many seconds. A post or
+  claim call renews the caller's existing presence with its own `ttl_s`.
 - `GET /healthz`
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.

@@ -9,7 +9,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from board_client import _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_reply
+from board_client import _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
 
 STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
 
@@ -18,6 +18,13 @@ def _wait_timeout(value: str) -> float:
     seconds = float(value)
     if not 0 < seconds <= 300:
         raise argparse.ArgumentTypeError("timeout must be greater than 0 and at most 300 seconds")
+    return seconds
+
+
+def _wait_seconds(value: str) -> int:
+    seconds = int(value)
+    if not 0 <= seconds <= 300:
+        raise argparse.ArgumentTypeError("wait must be 0 to 300 seconds")
     return seconds
 
 
@@ -67,6 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     acquire.add_argument("--owner", required=True)
     acquire.add_argument("--ttl-s", type=int, default=120)
     acquire.add_argument("--note")
+    acquire.add_argument("--wait-s", type=_wait_seconds, default=0,
+                         help="wait up to N seconds (0-300) for a held claim to be released")
 
     release = commands.add_parser("claim_release")
     release.add_argument("--name", required=True)
@@ -332,6 +341,12 @@ def main(argv=None) -> int:
         if result is None:
             print(json.dumps({"error": "timeout"}))
             return 3
+    elif args.command == "claim_acquire" and args.wait_s:
+        result = asyncio.run(wait_claim(
+            lambda: json.loads(_call(*_tool_request(args))),
+            lambda: json.loads(_call("GET", "/api/claims")),
+            args.name, args.owner, args.wait_s,
+        ))
     elif args.command == "pending":
         result = _pending(args.channel, args.agent)
     else:

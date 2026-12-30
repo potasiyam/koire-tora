@@ -49,6 +49,7 @@
   #range { margin-right:auto; color:var(--text); font-size:12px; }
   #history button:disabled { opacity:.5; cursor:default; }
   .status, .absent { color:var(--warn); }
+  .lastseen { color:var(--dim); }
   .msg .meta { overflow-wrap:anywhere; }
   /* feed */
   #feed-wrap { display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; min-width: 0; }
@@ -404,10 +405,15 @@ $('newer').onclick = () => openPage(state.pages.slice(0, -1));
 $('live').onclick = () => openPage([]);
 
 function renderAgents(presence, claims) {
-  $('presence').innerHTML = presence.length
-    ? 'presence: ' + presence.map((p) => `<b>${identityHtml(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`).join(' · ')
-    : 'presence: none';
-  const active = new Set(presence.map(p => p.agent));
+  const live = presence.filter(p => p.live);
+  const quiet = presence.filter(p => !p.live);
+  const now = Date.now() / 1000;
+  const line = [
+    ...live.map((p) => `<b>${identityHtml(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`),
+    ...quiet.map((p) => `<span class="lastseen">${identityHtml(p.agent)} last seen ${fmtAge(now - p.last_seen)} ago</span>`),
+  ];
+  $('presence').innerHTML = line.length ? 'presence: ' + line.join(' · ') : 'presence: none';
+  const active = new Set(live.map(p => p.agent));
   const list = claims.filter(c => c.live);
   const box = $('claims');
   if (!list.length) { box.innerHTML = '<div class="hint" style="color:#7d8798;font-size:11px">no claims</div>'; return; }
@@ -500,7 +506,7 @@ function requestRefresh() {
 async function refreshAll() {
   running = true;
   queued = false;
-  const tasks = [pollMessages(), api('/api/presence'), api('/api/claims')];
+  const tasks = [pollMessages(), api('/api/presence?recent_s=3600'), api('/api/claims')];
   if (Date.now() >= channelsDue) tasks.push(loadChannels());
   const results = await Promise.allSettled(tasks);
   const [messages, presence, claims, channels] = results;
