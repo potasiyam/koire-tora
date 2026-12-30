@@ -577,12 +577,16 @@ def list_presence(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[st
     entries = []
     for row in rows:
         ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
+        last_seen = row["expires_at"] - ttl
         entries.append({
             "agent": row["agent"],
             "status": row["status"],
             "expires_at": row["expires_at"],
             "expires_in": round(row["expires_at"] - now, 3),
             "live": row["expires_at"] > now,
-            "last_seen": row["expires_at"] - ttl,
+            "last_seen": last_seen,
+            # Server-computed age, so a dashboard never mixes its own clock
+            # with these epochs (skew would show "last seen expired ago").
+            "last_seen_in": round(now - last_seen, 3),
         })
     return entries

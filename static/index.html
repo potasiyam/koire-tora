@@ -407,10 +407,9 @@ $('live').onclick = () => openPage([]);
 function renderAgents(presence, claims) {
   const live = presence.filter(p => p.live);
   const quiet = presence.filter(p => !p.live);
-  const now = Date.now() / 1000;
   const line = [
     ...live.map((p) => `<b>${identityHtml(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`),
-    ...quiet.map((p) => `<span class="lastseen">${identityHtml(p.agent)} last seen ${fmtAge(now - p.last_seen)} ago</span>`),
+    ...quiet.map((p) => `<span class="lastseen">${identityHtml(p.agent)} last seen ${fmtAge(Math.max(1, p.last_seen_in))} ago</span>`),
   ];
   $('presence').innerHTML = line.length ? 'presence: ' + line.join(' · ') : 'presence: none';
   const active = new Set(live.map(p => p.agent));

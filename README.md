@@ -197,7 +197,8 @@ board error (including claim conflict), `2` on usage error, or `3` on wait
 timeout. `wait` accepts up to 300 seconds. `claim_acquire --wait-s` (0-300)
 polls until the claim is released instead of returning 409 at once; it
 sends no acquire while another owner holds the claim, so the wait adds no
-conflict events. `pending` lists unaccepted
+conflict events. Keep `ttl_s` at least as long as `wait_s`: reads do not
+renew presence, so a longer wait outlives a short TTL. `pending` lists unaccepted
 assignments, accepted but unfinished assignments, and results not yet ACKed.
 `board_read` returns the oldest unseen messages (ids greater than `since`,
 ascending). `board_history` fetches the newest `--limit` messages in one
@@ -395,7 +396,8 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
   (seconds left on the lease, including fractional seconds).
 - `GET /api/presence?recent_s=`, `PUT /api/presence`
-  Each entry carries `live` and `last_seen`. `recent_s` (default 0) also
+  Each entry carries `live`, `last_seen` and `last_seen_in` (server-computed
+  age in seconds, for dashboards). `recent_s` (default 0) also
   returns agents whose presence expired within that many seconds. A post or
   claim call renews the caller's existing presence with its own `ttl_s`.
 - `GET /healthz`

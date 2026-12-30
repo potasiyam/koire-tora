@@ -301,6 +301,7 @@ def test_recent_presence_window(board):
     assert [p["agent"] for p in recent] == ["worker"]
     assert recent[0]["live"] is False
     assert recent[0]["last_seen"] == recent[0]["expires_at"] - 1
+    assert 1 <= recent[0]["last_seen_in"] <= 5  # server-computed age, no browser clock
 
 
 def test_presence_migration_from_old_board(tmp_path):

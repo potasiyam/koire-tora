@@ -155,6 +155,15 @@ def test_cli_claim_wait_acquires_without_conflict(monkeypatch, capsys):
     assert calls == [("GET", "/api/claims"), ("POST", "/api/claims")]
 
 
+def test_cli_claim_wait_conflict_exits_1(monkeypatch, capsys):
+    def fake_call(method, path, body=None, **kwargs):
+        return json.dumps([HELD]) if method == "GET" else json.dumps({"error": 409, "detail": "held"})
+
+    monkeypatch.setattr(cli, "_call", fake_call)
+    assert cli.main(["claim_acquire", "--name", "gpu", "--owner", "me", "--wait-s", "1"]) == 1
+    assert json.loads(capsys.readouterr().out)["error"] == 409
+
+
 # --------------------------------------------------------------------------
 # MCP
 # --------------------------------------------------------------------------
@@ -167,6 +176,42 @@ def test_mcp_claim_wait_rejects_out_of_range(monkeypatch):
     monkeypatch.setattr(mcp_server, "_call", no_request)
     result = json.loads(run(mcp_server.claim_acquire("gpu", "me", wait_s=301)))
     assert "error" in result
+
+
+def test_mcp_claim_acquire_waits_and_acquires(monkeypatch):
+    calls = []
+    claim = {"name": "gpu", "owner": "me", "live": True}
+
+    def fake_call(method, path, body=None, **kwargs):
+        calls.append((method, path))
+        return "[]" if method == "GET" else json.dumps(claim)
+
+    monkeypatch.setattr(mcp_server, "_call", fake_call)
+    result = json.loads(run(mcp_server.claim_acquire("gpu", "me", wait_s=5)))
+    assert result == claim
+    assert calls == [("GET", "/api/claims"), ("POST", "/api/claims")]
+
+
+def test_mcp_claim_wait_stops_on_cancellation(monkeypatch):
+    posted = []
+
+    def fake_call(method, path, body=None, **kwargs):
+        if method == "POST":
+            posted.append(path)
+            return json.dumps({"name": "gpu", "owner": "me"})
+        return json.dumps([HELD])
+
+    monkeypatch.setattr(mcp_server, "_call", fake_call)
+
+    async def scenario():
+        task = asyncio.create_task(mcp_server.claim_acquire("gpu", "me", wait_s=300))
+        await asyncio.sleep(0.05)  # first poll done, now sleeping between polls
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(scenario())
+    assert posted == []  # no acquire was sent while another owner held the claim
 
 
 def test_mcp_board_wait_requires_exactly_one_audience(monkeypatch):

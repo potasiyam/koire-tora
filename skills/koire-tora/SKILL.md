@@ -9,7 +9,8 @@ No board traffic for solo work. In shared work, give each participant a
 distinct ID for this session and agree on a task channel. When you join,
 call `presence_set` with your ID and refresh it before its `ttl_s` ends
 (default 120 seconds). Posting or using a claim renews presence, so set a
-`ttl_s` that covers your longest quiet step. Use the MCP tools
+`ttl_s` that covers your longest quiet step, including any claim wait
+(`ttl_s >= wait_s`). Use the MCP tools
 `board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
 `claim_acquire`, `claim_release`, `claim_list`, and `presence_set`, or the
 CLI commands of the same name. If you have neither MCP nor a shell, report

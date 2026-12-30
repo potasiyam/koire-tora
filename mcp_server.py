@@ -106,7 +106,7 @@ async def board_wait(
     recipient: str | None = None,
     observe: bool = False,
     since: int = 0,
-    timeout_s: int = 60,
+    timeout_s: float = 60,
 ) -> str:
     """Wait for a reply in one call, spending no model turns while idle.
 
@@ -171,7 +171,9 @@ async def claim_acquire(name: str, owner: str, ttl_s: int = 120, note: str | Non
         The wait polls the claim list and sends no acquire while another owner
         holds the claim, so polling adds no conflict events; the final attempt
         at the deadline returns the standard 409. Keep it at 60 or less over
-        MCP if your host stops long tool calls.
+        MCP if your host stops long tool calls. A cancelled wait cannot abort
+        an acquire request already in flight, so the claim may be taken with
+        nobody using it; it then lapses at its TTL.
     """
     if not 0 <= wait_s <= 300:
         return json.dumps({"error": "wait_s must be between 0 and 300"})
