@@ -357,7 +357,7 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
                     content={"detail": str(exc), "holder": exc.holder, "remaining_ttl": exc.remaining_ttl},
                 )
 
-    @api.delete("/claims/{name}")
+    @api.delete("/claims/{name:path}")
     def delete_claim(
         request: Request, name: str, owner: str | None = Query(default=None)
     ) -> dict[str, Any]:
