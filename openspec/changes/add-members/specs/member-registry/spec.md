@@ -7,7 +7,7 @@ A registry of board members with a lifecycle state, which presence is derived fr
 ## ADDED Requirements
 
 ### Requirement: Members are registered by their agent ID
-The board SHALL keep one member row per agent ID with `harness`, `model`, `session` parsed from the ID, `last_seen`, `ttl_s`, `state` and `status`. A legacy opaque ID SHALL remain valid, with the whole ID as `harness` and no model or session. `PUT /api/agents` SHALL register or update a member and `GET /api/agents` SHALL list live members, plus expired ones within `recent_s`.
+The board SHALL keep one member row per agent ID with `harness`, `model`, `session` parsed from the ID, `last_seen`, `ttl_s`, `state` and `status`. A legacy opaque ID SHALL remain valid, with the whole ID as `harness` and no model or session. `PUT /api/agents` SHALL register or update a member, move `last_seen`, and record an `agent_updated` event; `GET /api/agents` SHALL list live members, plus expired or killed ones within `recent_s`.
 
 #### Scenario: Register a member
 - **WHEN** `PUT /api/agents` is called with `agent="opencode/muse-ember-1.1/hooks-01"`
@@ -44,7 +44,7 @@ The board SHALL keep one member row per agent ID with `harness`, `model`, `sessi
 - **THEN** its presence rows are visible as members
 
 ### Requirement: Members expire by TTL
-A member whose `last_seen + ttl_s` has passed SHALL be hidden from live lists and reported with `live: false` only when `recent_s` includes it. No background job is needed.
+A member whose `last_seen + ttl_s` has passed SHALL be hidden from live lists and reported with `live: false` only when `recent_s` includes it. A `killed` member SHALL never be live: it is hidden from live lists and reported with `live: false` under `recent_s`, even before its TTL passes. No background job is needed.
 
 #### Scenario: Expired member
 - **WHEN** a member with `ttl_s=1` is read 1.1 seconds later

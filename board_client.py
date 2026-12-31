@@ -21,6 +21,16 @@ REPLY_STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
 # Server-side cap on GET /api/messages?wait= (#16). Clients may ask for more;
 # the server holds the request for at most this long.
 LONGPOLL_CAP_S = 25
+
+
+def http_timeout(wait_s: float) -> float:
+    """HTTP timeout for one long-poll request: outlast the wait, bounded.
+
+    A short wait must not leave the socket open for a fixed 15 s when the
+    server stalls, and a 25 s wait needs more than 30 s only if the cap moves.
+    """
+    return min(30.0, max(5.0, wait_s + 5.0))
+
 _TOKEN_FILE = Path(__file__).resolve().parent / "data" / "token.txt"
 
 

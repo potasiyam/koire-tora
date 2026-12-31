@@ -39,6 +39,11 @@ UNMATCHED_ROUTE = "<unmatched>"
 # Longest a GET /api/messages?wait= request is held (#16). A client raises its
 # HTTP timeout above the wait; the cap keeps a waiter under common tool limits.
 MAX_LONGPOLL_S = 25.0
+# Most requests that may block as long-poll waiters at once. Each waiter holds
+# one anyio worker thread, and the pool has 40: unbounded waiters would starve
+# every sync route, including POST /api/messages and /healthz. A read that
+# cannot take a slot answers immediately with the current messages instead.
+MAX_WAITERS = 8
 
 
 def _utf8_renderable(value: Any) -> Any:
@@ -95,13 +100,16 @@ class AgentIn(BaseModel):
     agent: str = Field(min_length=1, max_length=100)
     state: AgentState | None = None
     ttl_s: int | None = Field(default=None, gt=0, le=86400)
-    status: str | None = Field(default=None, max_length=200)
+    status: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class CursorIn(BaseModel):
     agent: str = Field(min_length=1, max_length=100)
     channel: str = Field(min_length=1, max_length=100)
-    last_id: int = Field(ge=0)
+    last_id: int = Field(ge=0, le=db.MAX_INT64)
+    # There is no per-agent identity yet: any token holder can write any
+    # member's cursor. force acknowledges a deliberate backwards move.
+    force: bool = False
 
 
 # --------------------------------------------------------------------------
@@ -258,6 +266,7 @@ def create_app(
     data_dir: str | Path | None = None,
     metrics_window_s: float = 60.0,
     longpoll_max_s: float = MAX_LONGPOLL_S,
+    max_waiters: int = MAX_WAITERS,
 ) -> FastAPI:
     if data_dir is None:
         data_dir = (os.environ.get("KOIRE_TORA_DATA_DIR")
@@ -278,7 +287,14 @@ def create_app(
     # leaves no state behind. longpoll_max_s is configurable so tests can
     # prove the cap without sleeping for it.
     app.state.longpoll_max_s = float(longpoll_max_s)
+    # message_version is bumped under message_condition by every committed
+    # post. A waiter reads it, reads the database without the lock, and waits
+    # only while the version is unchanged - so no SQLite read runs while the
+    # global lock is held. longpoll_waiters bounds how many requests may block
+    # at once: a waiter occupies an anyio worker thread for its whole hold.
     app.state.message_condition = threading.Condition()
+    app.state.message_version = 0
+    app.state.longpoll_waiters = threading.BoundedSemaphore(max(1, int(max_waiters)))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -317,31 +333,44 @@ def create_app(
     def get_messages(
         request: Request,
         channel: str | None = Query(default=None, max_length=100),
-        since: int = Query(default=0, ge=0),
+        since: int = Query(default=0, ge=0, le=db.MAX_INT64),
         limit: int = Query(default=100, ge=1, le=1000),
-        wait: float = Query(default=0, ge=0, le=300),
+        wait: float = Query(default=0, ge=0),
     ) -> list[dict[str, Any]]:
         messages = _read_messages(request, channel, since, limit)
         deadline = time.monotonic() + min(wait, request.app.state.longpoll_max_s)
         condition = request.app.state.message_condition
+        waiters = request.app.state.longpoll_waiters
         while not messages:
             if deadline - time.monotonic() <= 0:
                 break
-            with condition:
-                # Re-read under the lock: a post between the read above and
-                # this wait must not be missed until the timeout.
+            # Take a waiter slot without blocking. When every slot is taken,
+            # answer with what exists now rather than pinning one more thread.
+            if not waiters.acquire(blocking=False):
+                break
+            try:
+                # Read the version first, then the database without the lock:
+                # a post before the read is seen in the read, a post after it
+                # bumps the version and wakes the wait. No SQLite read runs
+                # while the global condition lock is held.
+                with condition:
+                    version = request.app.state.message_version
                 messages = _read_messages(request, channel, since, limit)
-                if not messages:
-                    condition.wait(timeout=max(0.0, deadline - time.monotonic()))
-            if not messages:
-                messages = _read_messages(request, channel, since, limit)
+                if messages:
+                    break
+                with condition:
+                    if request.app.state.message_version == version:
+                        condition.wait(timeout=max(0.0, deadline - time.monotonic()))
+            finally:
+                waiters.release()
+            messages = _read_messages(request, channel, since, limit)
         return messages
 
     @api.get("/history")
     def get_history(
         request: Request,
         channel: str | None = Query(default=None, max_length=100),
-        before: int | None = Query(default=None, gt=0),
+        before: int | None = Query(default=None, gt=0, le=db.MAX_INT64),
         limit: int = Query(default=50, ge=1, le=1000),
         archive: bool = Query(default=False),
     ) -> dict[str, Any]:
@@ -363,6 +392,16 @@ def create_app(
         # body itself is stored verbatim (#16).
         parsed, warnings = mentions.parse_mentions(msg.body, broadcast=msg.broadcast)
         tags = [*msg.tags, *(tag for tag in warnings if tag not in msg.tags)]
+        # The warning tag is appended server-side, so the author's own 20 tags
+        # could otherwise be pushed past the cap. Enforce it on the final list.
+        if len(tags) > TAG_MAX_ITEMS:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"too many tags: {len(tags)} after server-added tags "
+                    f"(max {TAG_MAX_ITEMS})"
+                ),
+            )
         with closing(_connect(request)) as conn:
             message, created = db.add_message(
                 conn,
@@ -378,8 +417,11 @@ def create_app(
         if not created:
             response.status_code = 200  # idempotent replay of (author, client_ref)
         else:
-            # Wake long-poll waiters only after the message is committed.
+            # Wake long-poll waiters only after the message is committed. The
+            # version bump under the lock is what a waiter compares against,
+            # so a post racing the wait is never missed until the timeout.
             with request.app.state.message_condition:
+                request.app.state.message_version += 1
                 request.app.state.message_condition.notify_all()
         return message
 
@@ -387,7 +429,7 @@ def create_app(
     @api.get("/events")
     def get_events(
         request: Request,
-        since_id: int = Query(default=0, ge=0),
+        since_id: int = Query(default=0, ge=0, le=db.MAX_INT64),
         limit: int = Query(default=50, ge=1, le=500),
         type: str | None = Query(default=None, max_length=100),
         to: str | None = Query(default=None, max_length=100),
@@ -472,7 +514,14 @@ def create_app(
     @api.put("/cursors")
     def put_cursor(request: Request, cursor: CursorIn) -> dict[str, Any]:
         with closing(_connect(request)) as conn:
-            return db.set_cursor(conn, cursor.agent, cursor.channel, cursor.last_id)
+            try:
+                return db.set_cursor(
+                    conn, cursor.agent, cursor.channel, cursor.last_id, force=cursor.force
+                )
+            except db.CursorRegression as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except db.CursorOutOfRange as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     app.include_router(api)
 

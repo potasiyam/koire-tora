@@ -49,14 +49,23 @@ def post(client, token, body, **extra):
     ("mail a@b.com", False, [], []),
     ("@opencode/muse-ember-1.1/hooks-01 ping", False,
      ["opencode/muse-ember-1.1/hooks-01"], []),
+    # ':' is part of a name (design decision 3), a trailing one is punctuation
+    ("see @opencode/muse:hooks-01 now", False, ["opencode/muse:hooks-01"], []),
+    ("@blue: ping", False, ["blue"], []),
+    ("@nobody-here ping", False, ["nobody-here"], []),
     ("```\n@blue\n```", False, [], []),
     ("~~~\n@blue\n~~~", False, [], []),
     ("```\n@blue\n```\n@green", False, ["green"], []),
+    # A closing run shorter than the opening run is content, not a close.
+    ("````\n@blue\n```\n@green\n````\n@red", False, ["red"], []),
+    # An unclosed fence ignores the rest of the body.
+    ("````\n@blue\n```\n@green", False, [], []),
     ("> @blue said hi", False, [], []),
     ("  > quoted @blue", False, [], []),
-    ("@all standup", False, ["all"], [BROADCAST_WARNING]),
+    ("@all standup", False, [], [BROADCAST_WARNING]),
     ("@ALL standup", True, ["all"], []),
-    ("@all @All", False, ["all"], [BROADCAST_WARNING]),
+    ("@all @All", False, [], [BROADCAST_WARNING]),
+    ("@all @All", True, ["all"], []),
     ("nothing here", False, [], []),
 ])
 def test_parse_mentions(body, broadcast, mentions, warnings):
@@ -84,12 +93,29 @@ def test_post_stores_mentions_and_keeps_body_verbatim(board):
 def test_all_without_broadcast_warns_and_with_broadcast_does_not(board):
     client, token = board
     plain = post(client, token, "@all standup").json()
-    assert plain["mentions"] == ["all"]
+    # An unhonored @all is not a recipient: consumers cannot fan out on it.
+    assert plain["mentions"] == []
     assert BROADCAST_WARNING in plain["tags"]
 
     allowed = post(client, token, "@all standup", broadcast=True).json()
     assert allowed["mentions"] == ["all"]
     assert BROADCAST_WARNING not in allowed["tags"]
+
+
+def test_server_added_warning_cannot_exceed_the_tag_cap(board):
+    client, token = board
+    tags = [f"t{i}" for i in range(20)]
+    response = post(client, token, "@all ping", tags=tags)
+    assert response.status_code == 422
+    assert "tags" in response.json()["detail"]
+
+    # 19 author tags plus the warning is exactly the cap.
+    response = post(client, token, "@all ping", tags=tags[:19])
+    assert response.status_code == 201
+    assert response.json()["tags"].count(BROADCAST_WARNING) == 1
+
+    # A broadcast adds no tag, so the author's 20 fit.
+    assert post(client, token, "@all ping", tags=tags, broadcast=True).status_code == 201
 
 
 def test_warning_tag_is_not_duplicated(board):

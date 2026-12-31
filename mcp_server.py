@@ -14,7 +14,7 @@ import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, wait_claim, wait_reply
+from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, http_timeout, wait_claim, wait_reply
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -153,7 +153,7 @@ async def _read_messages(channel, since, limit, timeout_s):
         params["wait"] = wait
     raw = await asyncio.to_thread(
         _call, "GET", "/api/messages?" + urllib.parse.urlencode(params),
-        timeout_s=max(15, wait + 5),
+        timeout_s=http_timeout(wait),
     )
     return json.loads(raw)
 
@@ -170,7 +170,7 @@ def board_events(since_id: int = 0, limit: int = 50) -> str:
     the last returned id as since_id. This cursor is event ids - board_read's
     `since` is message ids; do not mix them. Event types include
     message_posted, claim_acquired, claim_renewed, claim_released,
-    claim_expired, claim_conflict, presence_set, agent_updated.
+    claim_expired, claim_conflict, presence_set, agent_updated, cursor_updated.
     """
     params = {"since_id": since_id, "limit": limit}
     return _call("GET", "/api/events?" + urllib.parse.urlencode(params))
@@ -266,10 +266,17 @@ def cursor_get(agent: str | None = None, channel: str | None = None) -> str:
 
 
 @mcp.tool()
-def cursor_set(agent: str, channel: str, last_id: int) -> str:
-    """Store your last processed message ID for a channel."""
-    return _call("PUT", "/api/cursors",
-                 {"agent": agent, "channel": channel, "last_id": last_id})
+def cursor_set(agent: str, channel: str, last_id: int, force: bool = False) -> str:
+    """Store your last processed message ID for a channel.
+
+    The board refuses an id beyond the newest message in the channel, and a
+    move backwards unless force=true (there is no per-agent identity yet, so
+    any token holder can write any member's cursor).
+    """
+    payload = {"agent": agent, "channel": channel, "last_id": last_id}
+    if force:
+        payload["force"] = True
+    return _call("PUT", "/api/cursors", payload)
 
 
 if __name__ == "__main__":

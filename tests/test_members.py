@@ -1,6 +1,7 @@
 """Member registry, presence as a view, and read cursors (#16)."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import time
@@ -92,6 +93,34 @@ def test_activity_moves_last_seen_but_keeps_state(board):
     assert after["state"] == "waiting"
 
 
+def test_activity_does_not_revive_a_killed_member(board):
+    client, token = board
+    put_agent(client, token, agent="worker", state="killed", ttl_s=600)
+    time.sleep(0.05)
+    client.post("/api/messages", json={"channel": "c", "author": "worker", "body": "hi"},
+                headers=auth(token))
+    member = client.get("/api/agents?recent_s=60", headers=auth(token)).json()[0]
+    assert member["state"] == "killed" and member["live"] is False
+
+
+def test_killed_member_is_not_live(board):
+    client, token = board
+    put_agent(client, token, agent="gone", state="killed", ttl_s=600)
+    assert client.get("/api/agents", headers=auth(token)).json() == []
+    assert client.get("/api/presence", headers=auth(token)).json() == []
+    member = client.get("/api/agents?recent_s=60", headers=auth(token)).json()[0]
+    assert member["agent"] == "gone" and member["live"] is False
+    presence = client.get("/api/presence?recent_s=60", headers=auth(token)).json()[0]
+    assert presence["live"] is False
+
+
+def test_agent_update_records_an_event(board):
+    client, token = board
+    put_agent(client, token, agent="worker", state="waiting")
+    events = client.get("/api/events?type=agent_updated", headers=auth(token)).json()
+    assert len(events) == 1 and events[0]["agent"] == "worker"
+
+
 def test_member_ttl_expiry(board):
     client, token = board
     put_agent(client, token, agent="gone", ttl_s=1)
@@ -128,20 +157,99 @@ def test_old_presence_rows_become_members(tmp_path):
         conn.close()
 
 
+def test_presence_copy_picks_up_rows_written_after_a_rollback(tmp_path):
+    path = tmp_path / "board.db"
+    future = time.time() + 1000
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE presence (
+            agent TEXT PRIMARY KEY, status TEXT NOT NULL, expires_at REAL NOT NULL, ttl_s REAL
+        );
+        """
+    )
+    conn.execute("INSERT INTO presence VALUES ('first/agent', 'building', ?, 100.0)", (future,))
+    conn.commit()
+    conn.close()
+
+    db.init_db(path)
+    # An older build running on the same file writes a new presence row.
+    conn = db.connect(path)
+    conn.execute("INSERT INTO presence VALUES ('second/agent', 'idle', ?, 60.0)", (future,))
+    conn.commit()
+    conn.close()
+
+    db.init_db(path)
+    conn = db.connect(path)
+    try:
+        assert {a["agent"] for a in db.list_agents(conn)} == {"first/agent", "second/agent"}
+    finally:
+        conn.close()
+
+
 # --------------------------------------------------------------------------
 # cursors
 # --------------------------------------------------------------------------
 
+def post_message(client, token, channel="demo", author="a", body="hello"):
+    response = client.post(
+        "/api/messages",
+        json={"channel": channel, "author": author, "body": body},
+        headers=auth(token),
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def put_cursor(client, token, **body):
+    return client.put("/api/cursors", json=body, headers=auth(token))
+
+
 def test_cursor_round_trip_and_replace(board):
     client, token = board
-    response = client.put("/api/cursors", json={"agent": "a", "channel": "demo", "last_id": 42},
-                          headers=auth(token))
-    assert response.status_code == 200 and response.json()["last_id"] == 42
-    client.put("/api/cursors", json={"agent": "a", "channel": "demo", "last_id": 57},
-               headers=auth(token))
+    ids = [post_message(client, token)["id"] for _ in range(3)]
+    response = put_cursor(client, token, agent="a", channel="demo", last_id=ids[1])
+    assert response.status_code == 200 and response.json()["last_id"] == ids[1]
+    put_cursor(client, token, agent="a", channel="demo", last_id=ids[2])
     rows = client.get("/api/cursors?agent=a&channel=demo", headers=auth(token)).json()
-    assert len(rows) == 1 and rows[0]["last_id"] == 57
+    assert len(rows) == 1 and rows[0]["last_id"] == ids[2]
     assert client.get("/api/cursors?agent=b", headers=auth(token)).json() == []
+
+
+def test_cursor_guards_and_events(board):
+    client, token = board
+    first, second = [post_message(client, token)["id"] for _ in range(2)]
+    assert put_cursor(client, token, agent="a", channel="demo", last_id=second).status_code == 200
+
+    # A backwards move needs force.
+    backwards = put_cursor(client, token, agent="a", channel="demo", last_id=first)
+    assert backwards.status_code == 409
+    forced = put_cursor(client, token, agent="a", channel="demo", last_id=first, force=True)
+    assert forced.status_code == 200 and forced.json()["last_id"] == first
+
+    # An id beyond the channel head is refused (an empty channel's head is 0).
+    assert put_cursor(client, token, agent="a", channel="demo", last_id=second + 1).status_code == 422
+    assert put_cursor(client, token, agent="a", channel="empty", last_id=1).status_code == 422
+
+    events = client.get("/api/events?type=cursor_updated", headers=auth(token)).json()
+    assert [(e["agent"], json.loads(e["body"])["last_id"]) for e in events] == [
+        ("a", second), ("a", first)]
+
+
+def test_cursor_and_since_are_bounded_to_sqlite_integers(board):
+    client, token = board
+    too_big = 2**63
+    assert put_cursor(client, token, agent="a", channel="c", last_id=too_big).status_code == 422
+    assert client.get(f"/api/messages?since={too_big}", headers=auth(token)).status_code == 422
+    assert client.get(f"/api/events?since_id={too_big}", headers=auth(token)).status_code == 422
+    assert client.get(f"/api/history?before={too_big}", headers=auth(token)).status_code == 422
+    # The largest accepted value is a valid (empty) read, not an overflow.
+    assert client.get(f"/api/messages?since={2**63 - 1}", headers=auth(token)).json() == []
+
+
+def test_agent_status_must_not_be_empty(board):
+    client, token = board
+    assert put_agent(client, token, agent="a", status="").status_code == 422
 
 
 def test_agent_states_are_pinned_on_both_sides():
@@ -154,8 +262,13 @@ def test_cursor_survives_a_restart(tmp_path):
     data_dir = tmp_path / "data"
     client = TestClient(create_app(data_dir))
     token = (data_dir / "token.txt").read_text(encoding="utf-8").strip()
-    client.put("/api/cursors", json={"agent": "a", "channel": "demo", "last_id": 9},
+    message = client.post(
+        "/api/messages",
+        json={"channel": "demo", "author": "a", "body": "hello"},
+        headers=auth(token),
+    ).json()
+    client.put("/api/cursors", json={"agent": "a", "channel": "demo", "last_id": message["id"]},
                headers=auth(token))
     restarted = TestClient(create_app(data_dir))
     rows = restarted.get("/api/cursors?agent=a", headers=auth(token)).json()
-    assert [(r["channel"], r["last_id"]) for r in rows] == [("demo", 9)]
+    assert [(r["channel"], r["last_id"]) for r in rows] == [("demo", message["id"])]

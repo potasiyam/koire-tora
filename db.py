@@ -30,6 +30,20 @@ class ClaimNotFound(Exception):
     """No claim with that name exists."""
 
 
+class CursorRegression(Exception):
+    """A cursor update would move a member's read position backwards."""
+
+
+class CursorOutOfRange(Exception):
+    """A cursor update points past the newest message in its channel."""
+
+
+# Largest value SQLite's INTEGER (and a Python int binding) accepts. The API
+# bounds every id-shaped parameter with it: a larger value raises OverflowError
+# deep in the driver, which would surface as a 500.
+MAX_INT64 = 2**63 - 1
+
+
 def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -153,19 +167,20 @@ def _migrate(conn: sqlite3.Connection) -> None:
         # Nullable and unbackfilled: a row from an older board keeps the
         # default TTL for renewal and last-seen math.
         conn.execute("ALTER TABLE presence ADD COLUMN ttl_s REAL")
-    # Members wave (#16): presence becomes a view over agents. Copy the old
-    # rows exactly once - when agents is still empty - then leave the legacy
-    # table alone (kept for rollback, never read or written again).
-    if conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0] == 0:
-        for row in conn.execute("SELECT * FROM presence").fetchall():
-            ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
-            harness, model, session = parse_agent_id(row["agent"])
-            conn.execute(
-                "INSERT OR IGNORE INTO agents(agent, harness, model, session,"
-                " last_seen, ttl_s, state, status) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
-                (row["agent"], harness, model, session,
-                 row["expires_at"] - ttl, ttl, row["status"]),
-            )
+    # Members wave (#16): presence becomes a view over agents. Copy old rows on
+    # every init with INSERT OR IGNORE: agents is never deleted from, so a row
+    # already copied is untouched, while a row written by an older build after
+    # a rollback is picked up again on the next upgrade. The legacy table stays
+    # (kept for rollback, never read or written by this build).
+    for row in conn.execute("SELECT * FROM presence").fetchall():
+        ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
+        harness, model, session = parse_agent_id(row["agent"])
+        conn.execute(
+            "INSERT OR IGNORE INTO agents(agent, harness, model, session,"
+            " last_seen, ttl_s, state, status) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
+            (row["agent"], harness, model, session,
+             row["expires_at"] - ttl, ttl, row["status"]),
+        )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_client_ref"
         " ON messages(author, client_ref) WHERE client_ref IS NOT NULL"
@@ -583,7 +598,11 @@ def parse_agent_id(agent: str) -> tuple[str, str | None, str | None]:
 
 
 def _agent_view(row: sqlite3.Row, now: float) -> dict[str, Any]:
-    """One member row with derived expiry, from a single clock reading."""
+    """One member row with derived expiry, from a single clock reading.
+
+    A ``killed`` member is never live, even before its TTL lapses: the state
+    is an explicit statement, not a timeout.
+    """
     ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
     expires_at = row["last_seen"] + ttl
     return {
@@ -598,7 +617,7 @@ def _agent_view(row: sqlite3.Row, now: float) -> dict[str, Any]:
         "ttl_s": ttl,
         "expires_at": expires_at,
         "expires_in": round(expires_at - now, 3),
-        "live": expires_at > now,
+        "live": row["state"] != "killed" and expires_at > now,
     }
 
 
@@ -646,17 +665,19 @@ def set_presence(
 
 
 def list_agents(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[str, Any]]:
-    """Live members, plus members expired within the last ``recent_s`` seconds.
+    """Live members, plus members expired (or killed) within ``recent_s`` seconds.
 
     Expiry is derived, never stored: ``last_seen + ttl_s > now``. A row from
-    a board that predates the stored TTL falls back to the default.
+    a board that predates the stored TTL falls back to the default. A killed
+    member is reported only under ``recent_s``, with ``live: false``.
     """
     now = time.time()
     horizon = now - recent_s if recent_s > 0 else now
     rows = conn.execute(
         "SELECT * FROM agents WHERE last_seen + ttl_s > ? ORDER BY agent", (horizon,)
     )
-    return [_agent_view(row, now) for row in rows]
+    views = [_agent_view(row, now) for row in rows]
+    return views if recent_s > 0 else [view for view in views if view["live"]]
 
 
 def list_presence(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[str, Any]]:
@@ -770,11 +791,36 @@ def list_cursors(
 
 
 def set_cursor(
-    conn: sqlite3.Connection, agent: str, channel: str, last_id: int
+    conn: sqlite3.Connection, agent: str, channel: str, last_id: int,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Create or replace one member's cursor for a channel."""
+    """Create or move one member's cursor for a channel.
+
+    There is no per-agent identity yet (the token is shared), so the board can
+    only guard the cursor against obviously wrong writes: it refuses to move a
+    cursor backwards unless ``force`` is set, and refuses an id beyond the
+    newest message in the channel (0 when the channel is empty). Each accepted
+    write records a ``cursor_updated`` event with the previous value.
+    """
     conn.execute("BEGIN IMMEDIATE")
     try:
+        row = conn.execute(
+            "SELECT * FROM cursors WHERE agent = ? AND channel = ?", (agent, channel)
+        ).fetchone()
+        head = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel = ?", (channel,)
+        ).fetchone()[0]
+        if last_id > head:
+            conn.execute("ROLLBACK")
+            raise CursorOutOfRange(
+                f"last_id {last_id} is beyond the newest message ({head}) in channel {channel!r}"
+            )
+        previous = row["last_id"] if row is not None else None
+        if previous is not None and last_id < previous and not force:
+            conn.execute("ROLLBACK")
+            raise CursorRegression(
+                f"last_id would move backwards from {previous} to {last_id}; pass force=true to override"
+            )
         conn.execute(
             """
             INSERT INTO cursors(agent, channel, last_id, updated_at) VALUES (?, ?, ?, ?)
@@ -782,6 +828,13 @@ def set_cursor(
                 updated_at = excluded.updated_at
             """,
             (agent, channel, last_id, utcnow_iso()),
+        )
+        record_event(
+            conn,
+            type="cursor_updated",
+            agent=agent,
+            channel=channel,
+            body=json.dumps({"last_id": last_id, "previous": previous}),
         )
         conn.execute("COMMIT")
     except BaseException:

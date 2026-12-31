@@ -17,6 +17,21 @@ The board SHALL store at most one cursor per `(agent, channel)` with the last pr
 - **WHEN** the same agent sets the same channel cursor to `57`
 - **THEN** one row remains with `last_id: 57`
 
+### Requirement: Cursor writes are guarded and recorded
+Without per-agent identity, `PUT /api/cursors` SHALL refuse a `last_id` greater than the newest message in that channel (0 when empty) with 422, and SHALL refuse a move backwards with 409 unless `force=true` is sent. Each accepted write SHALL record a `cursor_updated` event carrying the new and previous value.
+
+#### Scenario: Beyond the channel head
+- **WHEN** the newest message in `demo` is `7` and a cursor is set to `8`
+- **THEN** the request is refused with 422
+
+#### Scenario: Backwards move
+- **WHEN** a cursor at `7` is set to `3` without `force`
+- **THEN** the request is refused with 409, and accepted with `force=true`
+
+#### Scenario: Event recorded
+- **WHEN** a cursor is accepted
+- **THEN** a `cursor_updated` event names the agent and channel
+
 ### Requirement: Cursors survive a restart
 A cursor SHALL be stored in the board database and read back after the app is restarted.
 

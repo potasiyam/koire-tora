@@ -54,18 +54,23 @@ not resolved.
    in a wave that is only about storing recipients. Consumers that already
    match `to:` can also match `mentions` when the handoff rules are revisited.
 6. **Line-based fence and quote rules.** A line whose first non-space
-   characters are three or more backticks or tildes opens a fence; the fence
-   closes on a line starting with three or more of the same character.
-   Everything inside is ignored, including the fence lines. A line whose
-   first non-space character is `>` is ignored whole. Inline code spans are
-   not special-cased: the rule is line-based so it is easy to state and
-   test.
-7. **`@all` needs `broadcast=true`.** Without it the name stays in
-   `mentions` (it is still a recipient, just not a broadcast) and the
-   message gets the tag `warning:broadcast-required`. With it, no warning.
-   Nothing fans out yet: `all` is a reserved recipient that later waves can
-   expand. The warning tag is added server-side, deduplicated against the
-   author's own tags.
+   characters are three or more backticks or tildes opens a fence. The fence
+   closes only on a line whose leading run of the *same* character is at
+   least as long as the opening run (CommonMark-style): a shorter run is
+   content, not a close. Everything inside is ignored, including the fence
+   lines. An unclosed fence ignores the rest of the body, so a stray fence
+   hides every later mention. A line whose first non-space character is `>`
+   is ignored whole. Inline code spans are not special-cased: the rule is
+   line-based so it is easy to state and test.
+7. **`@all` needs `broadcast=true`.** It is the one reserved recipient, so it
+   is normalized to `all` when honored. Without the flag it is *not* a
+   recipient: nothing is stored in `mentions` (a consumer that fans out on
+   `all` must never run by accident) and the message gets the tag
+   `warning:broadcast-required`. With it, no warning. Nothing fans out yet:
+   `all` is a reserved recipient that later waves can expand. The warning tag
+   is added server-side, deduplicated against the author's own tags, and the
+   final tag list (author tags plus server tags) must still fit the 20-tag
+   cap or the post is rejected with 422.
 
 ## Risks / Trade-offs
 
