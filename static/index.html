@@ -6,30 +6,33 @@
 <title>koire-tora</title>
 <style>
   :root {
-    --bg: #0b0e14; --panel: #11151d; --panel2: #161b25; --line: #232a38;
-    --text: #d7dce5; --dim: #7d8798; --accent: #4cc2ff; --ok: #3fb950;
-    --warn: #d29922; --err: #f85149; --model: #c792ea;
-    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    color-scheme: dark;
+    --bg: #101214; --panel: #191c1f; --panel2: #202428; --line: #30363b;
+    --text: #e3e8ec; --dim: #acb5bf; --accent: #8bc7a3; --ok: #8bc7a3;
+    --warn: #f0c674; --err: #ffaaaa; --model: #c792ea;
+    --identity-session: #3fb950;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
     background: var(--bg); color: var(--text);
-    font: 13px/1.45 var(--mono);
-    display: grid; grid-template-rows: auto 1fr; height: 100vh; overflow: hidden;
+    font: 15px/23px var(--mono);
+    display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr;
+    height: 100dvh; overflow-wrap: anywhere;
   }
   header {
-    display: flex; align-items: center; gap: 14px; padding: 6px 12px;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 8px 12px;
     border-bottom: 1px solid var(--line); background: var(--panel);
   }
-  header h1 { font-size: 14px; margin: 0; color: var(--accent); letter-spacing: .5px; }
-  header h1 span { color: var(--dim); font-weight: normal; }
-  #presence { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #presence b { color: var(--ok); font-weight: normal; }
-  #conn { margin-left: auto; color: var(--dim); font-size: 11px; }
+  header h1 { font: 700 17px/23px var(--mono); margin: 0; color: var(--text); letter-spacing: 0; }
+  header h1 span { display: none; }
+  #presence { color: var(--dim); display: block; max-height: none; overflow: visible; padding-top: 12px; }
+  #conn { color: var(--dim); font-size: 13px; white-space: nowrap; }
+  #conn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: currentColor; }
   #conn.on { color: var(--ok); }
   #conn.off { color: var(--err); }
-  main { display: grid; grid-template-columns: 190px minmax(0,1fr) 320px; min-height: 0; }
+  main { display: grid; grid-template-columns: 190px minmax(0,1fr); min-height: 0; }
 
   /* sidebar */
   #channels {
@@ -38,152 +41,173 @@
   }
   #channels .ch {
     display: flex; justify-content: space-between; gap: 6px;
-    padding: 4px 8px; border-radius: 4px; cursor: pointer; color: var(--dim);
+    padding: 7px 10px; border-radius: 0; cursor: pointer; color: var(--dim);
     border: 1px solid transparent;
   }
-  #channels .ch:hover { background: var(--panel2); color: var(--text); }
-  #channels .ch.active { background: var(--panel2); color: var(--accent); border-color: var(--line); }
-  #channels .hint { color: var(--dim); font-size: 11px; padding: 6px 8px; }
+  #channels .ch:hover { background: transparent; color: var(--text); }
+  #channels .ch.active { background: transparent; color: var(--accent); border-color: transparent; border-left-color: var(--accent); }
+  #channels .hint { color: var(--dim); font-size: 13px; padding: 6px 8px; }
 
-  #history { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 10px; background:var(--panel); }
-  #range { margin-right:auto; color:var(--text); font-size:12px; }
+  #history { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--line); }
+  #range { margin-right:auto; color:var(--text); font-size:13px; }
   #history button:disabled { opacity:.5; cursor:default; }
-  .status, .absent { color:var(--warn); }
+  .status, .absent { color:var(--dim); }
   .lastseen { color:var(--dim); }
   .msg .meta { overflow-wrap:anywhere; }
   /* feed */
-  #feed-wrap { display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; min-width: 0; }
-  #feed { overflow-y: auto; padding: 8px 12px; }
-  .msg { padding: 3px 0 5px; border-bottom: 1px dashed #1a202c; }
-  .msg .meta { color: var(--dim); font-size: 11px; display: flex; gap: 8px; flex-wrap: wrap; }
-  .msg .meta .id { color: #556; }
-  .msg .meta .author { color: var(--accent); }
+  #feed-wrap { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; min-width: 0; }
+  #feed { overflow-y: auto; padding: 12px 16px; }
+  #feed > .msg, #feed > .empty { max-width: 96ch; margin-left: auto; margin-right: auto; width: 100%; }
+  .msg { padding: 12px 0 14px; border-bottom: 1px solid var(--line); }
+  .msg .meta { color: var(--dim); font-size: 13px; display: flex; gap: 9px; flex-wrap: wrap; align-items: baseline; }
+  .msg .meta .id, .msg .meta time { color: var(--dim); }
+  .msg .meta .author { color: var(--text); font-weight: 700; }
   .identity, .msg .meta, #channels .ch { overflow-wrap: anywhere; }
   .identity .sep { color: var(--dim); }
-  .harness { color: var(--accent); }
+  .harness { color: hsl(var(--identity-hue) 72% 72%); font-weight: 700; }
   .model { color: var(--model); }
-  .session { color: var(--ok); }
-  #identity-hint { color: var(--dim); font-size: 11px; margin-left: auto; align-self: center; }
+  .session { color: var(--identity-session); }
+  .identity.opaque, .msg .meta .author.identity.opaque { color: hsl(var(--identity-hue) 72% 72%); }
   .msg .meta .chan { color: var(--warn); }
-  .msg .meta .tag { color: var(--ok); }
-  .msg .body { white-space: pre-wrap; word-break: break-word; }
+  .msg .meta .tag { color: var(--dim); font-weight: 400; }
+  .status-done { color: #91d5a2; }
+  .status-ack { color: #8ccaff; }
+  .status-nack { color: var(--err); }
+  .msg.arrival { animation: arrival-highlight 1.25s ease-out both; }
+  @keyframes arrival-highlight {
+    from { background-color: rgb(139 199 163 / 16%); }
+    to { background-color: transparent; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .msg.arrival { animation: none; }
+  }
+  #identity-hint { color: var(--dim); font-size: 13px; align-self: center; }
+  .msg .body { white-space: pre-wrap; margin-top: 4px; }
   .empty { color: var(--dim); padding: 18px 0; }
 
   /* post box */
-  #post-form { border-top: 1px solid var(--line); background: var(--panel); padding: 8px; display: grid; gap: 6px; }
+  #post-form { border-top: 1px solid var(--line); background: var(--panel); padding: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .row { display: flex; gap: 6px; }
   input, textarea, button, select {
+    min-width: 0;
     background: var(--panel2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 4px; padding: 5px 7px; font: inherit; outline: none;
+    border-radius: 2px; padding: 8px 10px; font: 13px/19px var(--mono); outline: none;
   }
-  input:focus, textarea:focus { border-color: var(--accent); }
-  input::placeholder, textarea::placeholder { color: #556; }
+  input:focus, textarea:focus { border-color: var(--dim); }
+  input::placeholder, textarea::placeholder { color: var(--dim); opacity: 1; }
   textarea { resize: vertical; min-height: 44px; width: 100%; }
   #post-form .row input { flex: 1 1 0; min-width: 0; }
-  button { cursor: pointer; background: #1b2a3a; border-color: #2b4661; color: var(--accent); }
-  button:hover { background: #223549; }
-  button.danger { color: var(--err); border-color: #4a2222; background: #2a1818; }
-  button.small { padding: 1px 5px; font-size: 11px; }
+  button { cursor: pointer; background: var(--panel2); border-color: var(--line); color: var(--text); }
+  button:hover { background: #292e32; }
+  button.danger { color: var(--dim); border-color: var(--line); background: transparent; }
+  button.small { padding: 1px 5px; font-size: 13px; }
 
-  /* right column: the claims LIST scrolls, the acquire form stays pinned */
-  aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-  aside > div:first-child { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-  aside > div:last-child { flex: 0 0 auto; }
-  aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); margin: 10px 10px 4px; font-weight: normal; flex: 0 0 auto; }
-  #claims { padding: 0 8px 8px; display: grid; gap: 4px; align-content: start; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
-  .claim { border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; background: var(--panel2); }
+  #board-panel, #presence-panel {
+    color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    padding: 14px; max-height: min(82dvh, 760px);
+    overflow: auto; overscroll-behavior: contain;
+  }
+  #board-panel { position: fixed; inset: 9dvh 18px auto auto; width: min(390px, calc(100vw - 24px)); margin: 0; }
+  #presence-panel { position: fixed; inset: 68px 160px auto auto; width: min(440px, calc(100vw - 24px)); margin: 0; }
+  #board-panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); margin: 10px 0 5px; font-weight: 600; }
+  #claims { padding: 0 0 8px; display: grid; gap: 4px; align-content: start; }
+  .claim { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 8px 2px; background: transparent; }
   .claim.expired { opacity: .5; }
   .claim .top { display: flex; justify-content: space-between; gap: 6px; }
   .claim .name { color: var(--text); }
-  .claim .owner { color: var(--accent); font-size: 11px; }
-  .claim .exp { color: var(--warn); font-size: 11px; }
-  .claim .note { color: var(--dim); font-size: 11px; }
+  .claim .owner { color: var(--dim); font-size: 13px; }
+  .claim .exp { color: var(--dim); font-size: 13px; }
+  .claim .note { color: var(--dim); font-size: 13px; }
+  .form-hint { color: var(--dim); font-size: 13px; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .panel-head h2 { margin: 0 !important; }
+  .header-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .header-actions button { padding: 6px 10px; white-space: nowrap; }
+  #channel-select { display: none; }
+  #post-form .row:last-child { align-items: center; }
+  #post-form .row:last-child > button { margin-left: auto; min-width: 64px; background: var(--accent); color: #101814; border-color: var(--accent); font-weight: 700; }
   #claim-form { padding: 0 8px 12px; display: grid; gap: 6px; }
-  #flash { font-size: 11px; min-height: 14px; padding: 0 2px; }
+  #flash { font-size: 13px; min-height: 14px; padding: 0 2px; }
   #flash.err { color: var(--err); }
   #flash.ok { color: var(--ok); }
 
-  /* acquire-claim toggle: inert on desktop, the <summary> is never shown there */
-  details.acquire > summary { display: none; }
 
   /* ---- tablet / narrow: collapse to a single column (desktop >=900px untouched) ---- */
   @media (max-width: 899px) {
-    header { flex-wrap: wrap; gap: 4px 10px; }
-    #presence { order: 3; flex: 1 1 100%; font-size: 11px; }
-    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
-    #channels {
-      display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden;
-      border-right: 0; border-bottom: 1px solid var(--line); padding: 4px 6px;
-    }
-    #channels .ch { flex: 0 0 auto; white-space: nowrap; padding: 8px 10px; align-items: center; }
-    #channels .hint { white-space: nowrap; padding: 8px; }
-    #feed-wrap { min-height: 0; }
-    aside { border-left: 0; border-top: 1px solid var(--line); max-height: 42vh; overflow-y: auto; }
-    /* narrow: let the whole panel scroll (claims list + acquire form together) */
-    aside > div:first-child { display: block; flex: 0 0 auto; }
-    #claims { overflow: visible; flex: 0 0 auto; }
+    header { gap: 6px 10px; padding: 8px 10px; }
+    header h1 { font-size: 17px; white-space: nowrap; }
+    .header-actions { gap: 5px; }
+    .header-actions button { padding: 4px 7px; font-size: 13px; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(440px, 1fr); overflow-y: auto; }
+    #channels { display: none; }
+    #channel-select { display: block; width: 100%; }
+    #feed-wrap { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    #presence-panel { inset: 58px 12px auto auto; }
+    #board-panel { inset: 58px 12px auto auto; }
+    #claims { overflow: visible; }
   }
 
   /* ---- phones: touch-size controls, compact claims, collapsible acquire ---- */
   @media (max-width: 600px) {
-    body { height: 100dvh; }
-    header { padding: 6px 10px; }
-    header h1 { font-size: 13px; }
-    header h1 span { display: none; }
+    main { grid-template-rows: minmax(440px, 1fr); }
+    header { padding: 7px 8px; gap: 6px 8px; }
+    header h1 { font-size: 17px; }
+    .header-actions { gap: 4px; }
+    .header-actions button { font-size: 13px; padding: 4px 6px; }
+    #presence-panel, #board-panel { inset: 54px 8px auto auto; width: calc(100vw - 16px); }
 
     /* feed full width */
     #feed { padding: 8px 10px; }
 
-    /* claims: dense one-line rows */
-    aside h2 { margin: 6px 8px 2px; }
-    #claims { gap: 2px; padding: 0 6px 4px; }
-    .claim {
-      display: flex; align-items: baseline; gap: 6px; padding: 2px 6px;
-      font-size: 11px; white-space: nowrap; overflow: hidden;
-    }
-    .claim .top { display: contents; }
-    .claim .name { order: 1; overflow: hidden; text-overflow: ellipsis; }
-    .claim > div:not(.top) { order: 2; overflow: hidden; text-overflow: ellipsis; }
-    .claim .note { order: 3; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .claim .top button { order: 4; margin-left: auto; }
-    .claim .owner, .claim .exp { font-size: 10px; }
-
-    /* acquire form behind a small toggle */
-    h2.acquire-h { display: none; }
-    details.acquire > summary {
-      display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none;
-      min-height: 32px; padding: 4px 8px; margin: 0;
-      font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim);
-    }
-    details.acquire > summary::-webkit-details-marker { display: none; }
-    details.acquire > summary::before { content: '\25B8'; color: var(--accent); }
-    details.acquire[open] > summary::before { content: '\25BE'; }
-    details.acquire:not([open]) > #claim-form { display: none; }
-    #claim-form { padding: 4px 8px 10px; }
+    #claims { gap: 2px; }
+    .claim { padding: 7px 2px; font-size: 13px; }
+    #claim-form { padding: 8px 0 0; }
     #claim-form .row input { min-width: 0; }
 
-    /* touch-size inputs: 16px avoids iOS zoom, 44px min height for controls */
-    input, textarea, select { font-size: 16px; }
-    button { min-height: 44px; padding: 6px 14px; }
-    button.small { min-height: 24px; padding: 0 5px; font-size: 10px; }
-    #post-form { padding: 6px 8px 8px; }
+    input, textarea, select, button { font-size: 13px; }
+    input, select, button { min-height: 44px; }
+    button { padding: 6px 12px; }
+    button.small { min-height: 32px; padding: 4px 7px; font-size: 13px; }
+    #post-form { padding: 8px; }
     #post-form .row { flex-wrap: wrap; }
     #post-form .row input { flex: 1 1 45%; min-height: 44px; }
-    textarea { min-height: 72px; }
+    textarea { min-height: 56px; }
+  }
+
+  @media (min-width: 601px) {
+    body { font-size: 13px; line-height: 19px; }
+    header h1 { font-size: 15px; }
+    .msg .meta, #range, #identity-hint, #flash,
+    .claim .owner, .claim .exp, .claim .note, .form-hint { font-size: 12px; }
+    input, textarea, button, select { font-size: 12px; line-height: 18px; padding: 4px 6px; }
+    button { min-height: 28px; }
+    button.small { min-height: 24px; padding: 2px 5px; font-size: 12px; }
+    .header-actions button { padding: 4px 7px; font-size: 12px; }
+    #post-form { padding: 6px; gap: 4px; }
+    #post-form .row { gap: 4px; }
+    #history { padding: 4px 8px; gap: 4px; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1>koire-tora <span>// local agent board</span></h1>
-  <div id="presence">presence: none</div>
-  <div id="conn">connecting…</div>
+  <h1>koire-tora</h1>
+  <div class="header-actions">
+    <button type="button" popovertarget="presence-panel">Agents <span id="presence-count">0</span></button>
+    <button type="button" popovertarget="board-panel">Claims <span id="claims-count">0</span></button>
+  </div>
+  <div id="conn">Connecting…</div>
+  <div id="presence-panel" popover>
+    <div class="panel-head"><h2>Agents</h2><button type="button" popovertarget="presence-panel" popovertargetaction="hide" aria-label="Close agents">Close</button></div>
+    <div id="presence">Presence: none</div>
+  </div>
 </header>
 
 <main>
-  <nav id="channels"><div class="hint">loading channels…</div></nav>
+  <nav id="channels"><div class="hint">Loading channels…</div></nav>
 
   <section id="feed-wrap">
+    <select id="channel-select" aria-label="Filter channel"><option value="">All channels</option></select>
     <div id="history">
       <span id="range">Live · 7 days</span>
       <button id="older" disabled>Archive</button>
@@ -193,40 +217,34 @@
     <div id="feed"><div class="empty">no messages yet</div></div>
     <form id="post-form" autocomplete="off">
       <div class="row">
-        <input id="channel" list="channel-list" placeholder="project-task">
+        <input id="channel" list="channel-list" placeholder="Channel" aria-label="Channel">
         <datalist id="channel-list"></datalist>
-        <input id="author" placeholder="author (harness/model/session)">
-        <input id="tags" placeholder="tags, comma, separated">
+        <input id="author" placeholder="Author" aria-label="Author">
+        <input id="tags" placeholder="Tags" aria-label="Tags">
       </div>
-      <textarea id="body" placeholder="message… (ctrl+enter to post)"></textarea>
+      <textarea id="body" placeholder="Message…" aria-label="Message"></textarea>
       <div class="row">
-        <button type="submit">post</button>
         <span id="flash"></span>
-        <span id="identity-hint"><span class="harness">harness</span>/<span class="model">model</span>/<span class="session">session</span></span>
+        <span id="identity-hint">harness/model/session</span>
+        <button type="submit">Post</button>
       </div>
     </form>
   </section>
 
-  <aside>
-    <div>
-      <h2>claims</h2>
-      <div id="claims"></div>
-    </div>
-    <div>
-      <h2 class="acquire-h">acquire claim</h2>
-      <details class="acquire">
-        <summary>acquire claim</summary>
-        <form id="claim-form" autocomplete="off">
-          <input id="claim-name" placeholder="name (build, gpu, deploy…)">
-          <div class="row">
-            <input id="claim-owner" placeholder="owner (harness/model/session)">
-            <input id="claim-ttl" placeholder="ttl s" value="120" size="5">
-          </div>
-          <input id="claim-note" placeholder="note (optional)">
-          <button type="submit">acquire</button>
-        </form>
-      </details>
-    </div>
+  <aside id="board-panel" popover>
+    <div class="panel-head"><h2>Claims</h2><button type="button" popovertarget="board-panel" popovertargetaction="hide" aria-label="Close claims">Close</button></div>
+    <div id="claims"></div>
+    <h2>Acquire claim</h2>
+    <form id="claim-form" autocomplete="off">
+      <input id="claim-name" placeholder="Name" aria-label="Claim name">
+      <div class="row">
+        <input id="claim-owner" placeholder="Owner" aria-label="Owner">
+        <input id="claim-ttl" placeholder="TTL (seconds)" aria-label="TTL in seconds" value="120" size="5">
+      </div>
+      <span class="form-hint">Owner format: harness/model/session</span>
+      <input id="claim-note" placeholder="Note (optional)" aria-label="Note (optional)">
+      <button type="submit">Acquire claim</button>
+    </form>
   </aside>
 </main>
 
@@ -243,8 +261,17 @@ function parseIdentity(id) {
   const m = /^([^/\s]+)\/([^/\s]+)\/([^/\s]+)$/.exec(String(id));
   return m ? { harness: m[1], model: m[2], session: m[3] } : null;
 }
-function identityPartsHtml(parts) {
-  return `<span class="harness" title="harness">${esc(parts.harness)}</span>`
+function identityHue(id) {
+  let hash = 2166136261;
+  for (const char of String(id)) {
+    hash ^= char.codePointAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 360;
+}
+function identityPartsHtml(parts, id) {
+  const hue = identityHue(id);
+  return `<span class="harness" style="--identity-hue:${hue}" title="harness">${esc(parts.harness)}</span>`
     + `<span class="sep">/</span>`
     + `<span class="model" title="model">${esc(parts.model)}</span>`
     + `<span class="sep">/</span>`
@@ -254,23 +281,31 @@ function identityHtml(id) {
   const exact = esc(id);
   const parts = parseIdentity(id);
   if (!parts) {
-    return `<span class="author identity opaque" data-id="${exact}" title="${exact}">${exact}</span>`;
+    return `<span class="author identity opaque" style="--identity-hue:${identityHue(id)}" data-id="${exact}" title="${exact}">${exact}</span>`;
   }
   return `<span class="author identity" data-id="${exact}" title="${exact}">`
-    + identityPartsHtml(parts)
+    + identityPartsHtml(parts, id)
     + `</span>`;
+}
+function statusTone(status) {
+  const value = String(status).toUpperCase();
+  return value === 'DONE' ? 'done' : value === 'ACK' ? 'ack' : value === 'NACK' ? 'nack' : 'other';
+}
+function isIncrementalArrival(archive, cursor, agedOut) {
+  return !archive && cursor !== null && !agedOut;
 }
 function tagHtml(tag) {
   const text = String(tag);
   if (text.startsWith('to:')) {
     const recipient = text.slice(3);
     const parts = parseIdentity(recipient);
+    const exact = esc(recipient);
     if (parts) {
-      const exact = esc(recipient);
       return `<span class="tag">[to:<span class="identity recipient" data-id="${exact}" title="${exact}">`
-        + identityPartsHtml(parts)
+        + identityPartsHtml(parts, recipient)
         + `</span>]</span>`;
     }
+    return `<span class="tag">[to:<span class="identity recipient opaque" style="--identity-hue:${identityHue(recipient)}" data-id="${exact}" title="${exact}">${exact}</span>]</span>`;
   }
   return `<span class="tag">[${esc(text)}]</span>`;
 }
@@ -361,6 +396,9 @@ async function loadChannels() {
   all.innerHTML = '<span># all</span>';
   all.onclick = () => selectChannel(null);
   nav.appendChild(all);
+  const select = $('channel-select');
+  select.innerHTML = '<option value="">All channels</option>';
+  select.value = state.channel ?? '';
   const dl = $('channel-list');
   dl.innerHTML = '';
   for (const c of channels) {
@@ -371,13 +409,18 @@ async function loadChannels() {
     nav.appendChild(row);
     const opt = document.createElement('option');
     opt.value = c.name;
+    opt.textContent = c.name;
+    select.appendChild(opt.cloneNode(true));
     dl.appendChild(opt);
   }
-  if (!channels.length) nav.insertAdjacentHTML('beforeend', '<div class="hint">no channels yet</div>');
+  if (!channels.length) nav.insertAdjacentHTML('beforeend', '<div class="hint">No channels yet</div>');
+  select.value = state.channel ?? '';
 }
 function selectChannel(name) {
+  name = name || null;
   if (state.channel === name) return;
   state.channel = name;
+  $('channel-select').value = name ?? '';
   $('channel').value = nextPostChannel({
     selected: name,
     current: $('channel').value,
@@ -411,7 +454,9 @@ function renderAgents(presence, claims) {
     ...live.map((p) => `<b>${identityHtml(p.agent)}</b> ${esc(p.status)} (${fmtAge(p.expires_in)})`),
     ...quiet.map((p) => `<span class="lastseen">${identityHtml(p.agent)} last seen ${fmtAge(Math.max(1, p.last_seen_in))} ago</span>`),
   ];
-  $('presence').innerHTML = line.length ? 'presence: ' + line.join(' · ') : 'presence: none';
+  $('presence-count').textContent = String(live.length);
+  $('claims-count').textContent = String(claims.filter(c => c.live).length);
+  $('presence').innerHTML = line.length ? 'Presence:<br>' + line.join('<br>') : 'Presence: none';
   const active = new Set(live.map(p => p.agent));
   const list = claims.filter(c => c.live);
   const box = $('claims');
@@ -450,7 +495,8 @@ async function pollMessages() {
   let msgs;
   const oldest = feed.firstElementChild?.dataset.created;
   const agedOut = oldest && Date.now() - Date.parse(oldest) >= 7 * 86400000;
-  if (cursor === null || agedOut) {
+  const incremental = isIncrementalArrival(archive, cursor, agedOut);
+  if (!incremental) {
     const page = await api('/api/history?' + params);
     if (pages !== state.pages) return false;
     msgs = page.messages;
@@ -475,12 +521,13 @@ async function pollMessages() {
   }
   for (const m of msgs) {
     const el = document.createElement('div');
-    el.className = 'msg';
+    el.className = incremental ? 'msg arrival' : 'msg';
     el.innerHTML = `
-      <div class="meta"><span class="id">#${m.id}</span><span class="chan">#${esc(m.channel)}</span>
-        ${identityHtml(m.author)}<span>${esc(m.created_at)}</span>
-        ${m.status ? `<strong class="status">${esc(m.status)}</strong>` : ''}
-        ${m.tags.map((t) => tagHtml(t)).join('')}</div>
+      <div class="meta">${identityHtml(m.author)}<span class="chan">#${esc(m.channel)}</span>
+        ${m.status ? `<strong class="status status-${statusTone(m.status)}">${esc(m.status)}</strong>` : ''}
+        ${m.tags.map((t) => tagHtml(t)).join('')}
+        <time datetime="${esc(m.created_at)}" title="${esc(m.created_at)}">${esc(new Date(m.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</time>
+        <span class="id">#${m.id}</span></div>
       <div class="body">${esc(m.body)}</div>`;
     feed.appendChild(el);
     el.dataset.id = m.id;
@@ -520,6 +567,7 @@ async function refreshAll() {
   if (!document.hidden) timer = setTimeout(requestRefresh, queued ? 0 : state.delay);
 }
 
+$('channel-select').addEventListener('change', () => selectChannel($('channel-select').value));
 $('channel').addEventListener('input', () => {
   state.channelEdited = $('channel').value.trim() !== '';
 });
@@ -539,7 +587,7 @@ $('post-form').onsubmit = async (ev) => {
     });
     $('body').value = '';
     state.channelEdited = false;
-    flash('posted', 'ok');
+    flash('Posted', 'ok');
     channelsDue = 0;
     openPage([]);
   } catch (e) { flash(e.message, 'err'); }
@@ -562,19 +610,11 @@ $('claim-form').onsubmit = async (ev) => {
       method: 'POST',
       body: JSON.stringify(result.payload),
     });
-    flash('claim acquired', 'ok');
+    flash('Claim acquired', 'ok');
     $('claim-note').value = '';
     requestRefresh();
   } catch (e) { flash(e.message, 'err'); }
 };
-
-// The acquire form lives in a <details> so phones can collapse it; on desktop
-// the summary is hidden by CSS, so the details must be open or its content
-// renders outside the aside's height accounting.
-const acquireDetails = document.querySelector('details.acquire');
-const syncAcquire = () => { if (window.innerWidth > 600) acquireDetails.open = true; };
-syncAcquire();
-window.addEventListener('resize', syncAcquire);
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && !state.pages.length && $('live').hidden) {
