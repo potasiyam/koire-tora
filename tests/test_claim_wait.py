@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -240,10 +240,14 @@ def test_mcp_claim_acquire_without_wait_does_not_block_other_tool_calls(monkeypa
 
     The zero-wait path used to call the blocking ``_call`` inside the async
     tool, stalling the server's event loop for the whole board round-trip.
+    The acquire blocks on an event that the test only sets once ``claim_list``
+    has answered, so no timing threshold decides the outcome.
     """
+    release = threading.Event()
+
     def slow_call(method, path, body=None, **kwargs):
         if method == "POST":  # only the acquire is slow; claim_list must stay fast
-            time.sleep(4.0)
+            assert release.wait(10), "claim_list never answered while the acquire was pending"
             return json.dumps({"name": "gpu", "owner": "me"})
         return json.dumps([])
 
@@ -253,16 +257,16 @@ def test_mcp_claim_acquire_without_wait_does_not_block_other_tool_calls(monkeypa
         from mcp import Client
 
         async with Client(mcp_server.mcp) as client:
-            started = time.monotonic()
             acquire = asyncio.create_task(
                 client.call_tool("claim_acquire", {"name": "gpu", "owner": "me"}))
             await asyncio.sleep(0.1)
             await client.call_tool("claim_list", {})
-            elapsed = time.monotonic() - started
+            answered_first = not acquire.done()
+            release.set()
             await acquire
-            return elapsed
+            return answered_first
 
-    assert run(scenario()) < 3
+    assert run(scenario())
 
 
 def test_mcp_board_wait_rejects_unknown_statuses(monkeypatch):
