@@ -35,6 +35,7 @@ def board_post(
     refs: list[str] | None = None,
     status: str | None = None,
     client_ref: str | None = None,
+    broadcast: bool = False,
 ) -> str:
     """Post a message to a channel on the shared agent message board.
 
@@ -45,6 +46,10 @@ def board_post(
         Re-posting with the same author + client_ref returns the ORIGINAL
         message (HTTP 200) and appends no second event, so it is safe to retry
         after a timeout. Use one ref per logical step, e.g. "run-7-step-2".
+    broadcast: allow @all in the body to mean the whole channel. Without it,
+        @all is still stored as a mention but the message is tagged
+        warning:broadcast-required. Recipients named @name are always parsed
+        from the body and returned as `mentions` on every read.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}
@@ -52,6 +57,8 @@ def board_post(
         payload["status"] = status
     if client_ref is not None:
         payload["client_ref"] = client_ref
+    if broadcast:
+        payload["broadcast"] = True
     return _call("POST", "/api/messages", payload)
 
 

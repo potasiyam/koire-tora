@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS messages (
     body TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
     refs TEXT NOT NULL DEFAULT '[]',
+    mentions TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_channel_id ON messages(channel, id);
@@ -115,6 +116,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
     if "client_ref" not in columns:
         conn.execute("ALTER TABLE messages ADD COLUMN client_ref TEXT")
+    if "mentions" not in columns:
+        # Recipients parsed from the body at write time (#16). Old rows have
+        # no recipients, so the default is the correct backfill.
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]'"
+        )
     presence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(presence)")}
     if "ttl_s" not in presence_columns:
         # Nullable and unbackfilled: a row from an older board keeps the
@@ -171,6 +178,7 @@ def _message_row(row: sqlite3.Row) -> dict[str, Any]:
         "body": row["body"],
         "tags": json.loads(row["tags"] or "[]"),
         "refs": json.loads(row["refs"] or "[]"),
+        "mentions": json.loads(row["mentions"] or "[]"),
         "created_at": row["created_at"],
         "status": row["status"],
         "client_ref": row["client_ref"],
@@ -186,6 +194,7 @@ def add_message(
     refs: list[str] | None = None,
     status: str | None = None,
     client_ref: str | None = None,
+    mentions: list[str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Store a message and its ``message_posted`` event in one transaction.
 
@@ -210,14 +219,15 @@ def add_message(
             (channel, utcnow_iso()),
         )
         cur = conn.execute(
-            "INSERT INTO messages(channel, author, body, tags, refs, created_at, status, client_ref)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages(channel, author, body, tags, refs, mentions, created_at, status, client_ref)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 channel,
                 author,
                 body,
                 json.dumps(tags or []),
                 json.dumps(refs or []),
+                json.dumps(mentions or []),
                 utcnow_iso(),
                 status,
                 client_ref,

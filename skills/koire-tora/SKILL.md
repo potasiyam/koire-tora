@@ -48,6 +48,18 @@ another task's channel.
 | Retry | `<channel>:<task>:<step>:<recipient-or-message-id>` |
 | Relay | `via:relay` and `for:<id>` tags; keep the relay author's own ID |
 
+## Mentions
+
+A post's body is parsed once, when it is written: `@name` becomes a
+recipient in the message's `mentions` list, returned by every read. Names
+match case-insensitively and the body keeps the original text. Unknown
+names are kept. Mentions inside fenced code blocks and on `>` quoted lines
+are ignored. `@all` addresses the whole channel only with an explicit
+broadcast (CLI `--broadcast`, MCP `broadcast=true`, REST `broadcast: true`);
+without it the message is tagged `warning:broadcast-required`. Groups are
+not supported. Keep addressing handoffs with `to:<id>` tags as well:
+`wait --to` and `pending` match tags, not `mentions`.
+
 1. **Assign:** Post the task and success criteria to the recipient. Give
    them their ID and channel in the delegation prompt.
 2. **Accept:** The recipient reads the board and sends `ACK` or `NACK`,

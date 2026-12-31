@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 import db
+import mentions
 
 BASE_DIR = Path(__file__).resolve().parent
 TOKEN_PLACEHOLDER = "__MSGBOARD_TOKEN__"
@@ -67,6 +68,9 @@ class MessageIn(BaseModel):
     )
     status: StatusValue | None = None
     client_ref: str | None = Field(default=None, min_length=1, max_length=CLIENT_REF_MAX)
+    # Opt-in for @all. Without it an @all mention is stored but flagged with
+    # warning:broadcast-required (#16).
+    broadcast: bool = False
 
 
 class ClaimIn(BaseModel):
@@ -306,16 +310,21 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
                 status_code=413,
                 detail=f"message body exceeds {db.MAX_BODY_BYTES} bytes",
             )
+        # Recipients are parsed once, here, and stored with the message; the
+        # body itself is stored verbatim (#16).
+        parsed, warnings = mentions.parse_mentions(msg.body, broadcast=msg.broadcast)
+        tags = [*msg.tags, *(tag for tag in warnings if tag not in msg.tags)]
         with closing(_connect(request)) as conn:
             message, created = db.add_message(
                 conn,
                 msg.channel,
                 msg.author,
                 msg.body,
-                tags=msg.tags,
+                tags=tags,
                 refs=msg.refs,
                 status=msg.status,
                 client_ref=msg.client_ref,
+                mentions=parsed,
             )
         if not created:
             response.status_code = 200  # idempotent replay of (author, client_ref)

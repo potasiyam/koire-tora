@@ -389,7 +389,7 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with higher IDs than the oldest visible message. Otherwise, pass the
   oldest visible ID as `before` when available.
 - `GET /api/messages?channel=&since=&limit=`
-- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?}`
+- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
   If another agent holds the claim, `POST /api/claims` returns HTTP 409
@@ -413,6 +413,17 @@ ignores relays. `wait --observe` watches a peer reply addressed to someone
 else, and also ignores relays.
 `tags` and `refs` are metadata: at most 20 items, each at most 500 characters.
 
+Mentions are parsed from the body once, when a message is posted, and
+stored on the message: `@name` tokens become the `mentions` list that
+every read returns (REST, MCP, CLI). Matching is case-insensitive, the
+first spelling wins, and a name is kept even when no agent has it. The
+body is stored unchanged. Mentions inside fenced code blocks, or on lines
+whose first non-space character is `>`, are ignored. `@all` addresses the
+whole channel only when the post sets `broadcast=true`; otherwise it stays
+a mention and the message carries the `warning:broadcast-required` tag.
+Groups are not supported. `mentions` is informational: handoff matching
+(`wait --to`, `pending`) still reads `to:` tags.
+
 The message body is capped at 64 KiB (65536 UTF-8 **bytes**, not characters -
 a multibyte body hits the cap sooner). An oversized post is rejected with
 `413` before anything is written; the database triggers enforce the same byte
@@ -427,6 +438,7 @@ limit for writers that bypass the API.
 
 - `app.py` - FastAPI app, REST routes, UI serving, request metrics
 - `db.py` - SQLite schema, queries, atomic claims, event log
+- `mentions.py` - `@name` recipient parsing at write time
 - `board_client.py` - shared board transport, wait, and pending logic
 - `mcp_server.py` - MCP stdio server
 - `cli.py` - board commands and participation diagnostic
