@@ -235,6 +235,42 @@ def reply_board(messages):
     return fake_call
 
 
+def test_mcp_claim_acquire_without_wait_does_not_block_other_tool_calls(monkeypatch):
+    """Two tool calls through a real MCP connection.
+
+    The zero-wait path used to call the blocking ``_call`` inside the async
+    tool, stalling the server's event loop for the whole board round-trip.
+    """
+    def slow_call(method, path, body=None, **kwargs):
+        if method == "POST":  # only the acquire is slow; claim_list must stay fast
+            time.sleep(1.0)
+            return json.dumps({"name": "gpu", "owner": "me"})
+        return json.dumps([])
+
+    monkeypatch.setattr(mcp_server, "_call", slow_call)
+
+    async def scenario():
+        from mcp import Client
+
+        async with Client(mcp_server.mcp) as client:
+            started = time.monotonic()
+            acquire = asyncio.create_task(
+                client.call_tool("claim_acquire", {"name": "gpu", "owner": "me"}))
+            await asyncio.sleep(0.1)
+            await client.call_tool("claim_list", {})
+            elapsed = time.monotonic() - started
+            await acquire
+            return elapsed
+
+    assert run(scenario()) < 0.5
+
+
+def test_mcp_board_wait_rejects_unknown_statuses(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_call", no_request)
+    result = json.loads(run(mcp_server.board_wait("c", "1", "a", ["ack"], recipient="p")))
+    assert "error" in result
+
+
 def test_mcp_board_wait_returns_a_direct_reply(monkeypatch):
     row = {"id": 5, "author": "peer", "status": "ACK", "refs": ["17"],
            "tags": ["to:parent"], "body": "ok"}

@@ -9,9 +9,9 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from board_client import _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
+from board_client import REPLY_STATUSES, _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
 
-STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
+STATUSES = REPLY_STATUSES
 
 
 def _wait_timeout(value: str) -> float:

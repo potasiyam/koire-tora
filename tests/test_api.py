@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import db  # noqa: E402
+import board_client  # noqa: E402
 from app import TOKEN_PLACEHOLDER, create_app  # noqa: E402
 
 
@@ -247,7 +248,28 @@ def test_claim_calls_renew_presence(board):
     assert acquired > before
     time.sleep(0.05)
     client.delete("/api/claims/gpu?owner=worker", headers=headers)
-    assert presence_row(client, token)["expires_at"] > acquired
+    assert presence_row(client, token)["expires_at"] == acquired  # a release is not activity
+
+
+def test_human_release_does_not_revive_an_expired_agent(board):
+    client, token = board
+    headers = auth(token)
+    client.post("/api/claims", json={"name": "gpu", "owner": "worker", "ttl_s": 60}, headers=headers)
+    client.put("/api/presence", json={"agent": "worker", "status": "building", "ttl_s": 1}, headers=headers)
+    time.sleep(1.1)
+    assert presence_row(client, token) is None
+    assert client.delete("/api/claims/gpu?owner=worker", headers=headers).status_code == 200
+    assert presence_row(client, token) is None
+
+
+def test_recent_presence_rejects_an_unbounded_window(board):
+    client, token = board
+    assert client.get("/api/presence?recent_s=86401", headers=auth(token)).status_code == 422
+    assert client.get("/api/presence?recent_s=86400", headers=auth(token)).status_code == 200
+
+
+def test_reply_statuses_match_the_board_constraint():
+    assert set(board_client.REPLY_STATUSES) == set(db.STATUS_VALUES)
 
 
 def test_refused_claim_renews_presence(board):

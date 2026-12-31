@@ -499,7 +499,6 @@ def release_claim(
             body=json.dumps({"claim": name}),
         )
         conn.execute("DELETE FROM claims WHERE name = ?", (name,))
-        _renew_presence(conn, owner or row["owner"])
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:

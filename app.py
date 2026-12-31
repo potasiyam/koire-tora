@@ -372,7 +372,7 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
     # ---- presence -------------------------------------------------------
     @api.get("/presence")
     def get_presence(
-        request: Request, recent_s: int = Query(default=0, ge=0)
+        request: Request, recent_s: int = Query(default=0, ge=0, le=86400)
     ) -> list[dict[str, Any]]:
         with closing(_connect(request)) as conn:
             return db.list_presence(conn, recent_s=recent_s)

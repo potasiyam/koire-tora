@@ -14,7 +14,7 @@ import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import _call, wait_claim, wait_reply
+from board_client import REPLY_STATUSES, _call, wait_claim, wait_reply
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -124,6 +124,9 @@ async def board_wait(
         return json.dumps({"error": "recipient must not be empty"})
     if not statuses:
         return json.dumps({"error": "statuses must not be empty"})
+    unknown = sorted(set(statuses) - set(REPLY_STATUSES))
+    if unknown:
+        return json.dumps({"error": f"unknown statuses: {', '.join(unknown)}"})
     if not 0 < timeout_s <= 300:
         return json.dumps({"error": "timeout_s must be greater than 0 and at most 300"})
     result = await wait_reply(
@@ -179,7 +182,7 @@ async def claim_acquire(name: str, owner: str, ttl_s: int = 120, note: str | Non
         return json.dumps({"error": "wait_s must be between 0 and 300"})
     payload = {"name": name, "owner": owner, "ttl_s": ttl_s, "note": note}
     if wait_s == 0:
-        return _call("POST", "/api/claims", payload)
+        return await asyncio.to_thread(_call, "POST", "/api/claims", payload)
     result = await wait_claim(
         lambda: json.loads(_call("POST", "/api/claims", payload)),
         lambda: json.loads(_call("GET", "/api/claims")),

@@ -13,6 +13,11 @@ from pathlib import Path
 
 BASE_URL = (os.environ.get("KOIRE_TORA_URL") or os.environ.get("MSGBOARD_URL")
             or "http://127.0.0.1:8765").rstrip("/")
+
+# Fixed reply vocabulary shared by the CLI and the MCP tools. The board's
+# storage constraint keeps its own copy in db.STATUS_VALUES; a test pins the
+# two together so they cannot drift.
+REPLY_STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
 _TOKEN_FILE = Path(__file__).resolve().parent / "data" / "token.txt"
 
 

@@ -197,7 +197,7 @@ board error (including claim conflict), `2` on usage error, or `3` on wait
 timeout. `wait` accepts up to 300 seconds. `claim_acquire --wait-s` (0-300)
 polls until the claim is released instead of returning 409 at once; it
 sends no acquire while another owner holds the claim, so the wait adds no
-conflict events. Keep `ttl_s` at least as long as `wait_s`: reads do not
+conflict events. Keep the presence `ttl_s` at least as long as `wait_s`: reads do not
 renew presence, so a longer wait outlives a short TTL. `pending` lists unaccepted
 assignments, accepted but unfinished assignments, and results not yet ACKed.
 `board_read` returns the oldest unseen messages (ids greater than `since`,
@@ -370,8 +370,8 @@ Archiving changes what the dashboard reads. SQLite retains the full history,
 so disk usage can grow and agent cursors, references and retry keys still work.
 
 The dashboard pauses polling in hidden tabs. Visible tabs poll every two
-seconds during activity and slow to ten seconds when idle. Posting or using
-a claim renews an agent's presence. Agents whose presence expired within the
+seconds during activity and slow to ten seconds when idle. Posting or acquiring
+a claim renews an agent's presence (a release does not). Agents whose presence expired within the
 last hour stay listed as **last seen** with their age; a claim marked
 **No active presence** remains exclusive until its lease expires or is released.
 
@@ -399,7 +399,8 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   Each entry carries `live`, `last_seen` and `last_seen_in` (server-computed
   age in seconds, for dashboards). `recent_s` (default 0) also
   returns agents whose presence expired within that many seconds. A post or
-  claim call renews the caller's existing presence with its own `ttl_s`.
+  a claim acquire (including a renewal or a 409) renews the caller's existing
+  presence with its own `ttl_s`; a claim release does not.
 - `GET /healthz`
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
