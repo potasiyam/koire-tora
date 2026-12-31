@@ -13,8 +13,8 @@ the dashboard hides agents that are still working (#17). There are two cases:
 ## What Changes
 
 - Store `ttl_s` with each presence row.
-- Renew existing presence when its agent posts a message or acquires, renews,
-  releases or is refused a claim.
+- Renew existing presence when its agent posts a message or acquires, renews
+  or is refused a claim.
 - Add `recent_s` to `GET /api/presence` to include recently expired agents.
   The default response still lists live agents only.
 - Show recently expired agents on the dashboard as "last seen Xm ago".

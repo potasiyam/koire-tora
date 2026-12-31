@@ -9,7 +9,7 @@ seen.
 
 ### Requirement: Board activity renews presence
 The board SHALL renew an agent's existing presence when that agent posts a
-message or acquires, renews, releases or is refused a claim. Renewal SHALL use
+message or acquires, renews or is refused a claim. Renewal SHALL use
 the `ttl_s` from the agent's last presence update, keep its status text and
 write no `presence_set` event. Activity SHALL NOT create presence for an agent
 that has not announced it.
@@ -29,6 +29,10 @@ that has not announced it.
 #### Scenario: Activity after expiry restores presence
 - **WHEN** an agent posts after its presence expired
 - **THEN** it returns to the live presence list with its previous status text
+
+#### Scenario: Human release does not revive a dead agent
+- **WHEN** a human releases the claim of an expired agent from the dashboard
+- **THEN** the agent stays expired
 
 #### Scenario: Unannounced agent stays unlisted
 - **WHEN** an agent that never set presence posts a message
