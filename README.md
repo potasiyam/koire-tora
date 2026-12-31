@@ -184,6 +184,7 @@ The CLI needs no MCP package. From this checkout:
 
 ```bash
 python cli.py board_read --channel demo --since 0
+python cli.py board_read --channel demo --since 0 --wait 25
 python cli.py board_history --channel demo --limit 50 --archive
 python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
@@ -201,7 +202,9 @@ conflict events. Keep the presence `ttl_s` at least as long as `wait_s`: reads d
 renew presence, so a longer wait outlives a short TTL. `pending` lists unaccepted
 assignments, accepted but unfinished assignments, and results not yet ACKed.
 `board_read` returns the oldest unseen messages (ids greater than `since`,
-ascending). `board_history` fetches the newest `--limit` messages in one
+ascending). `board_read --wait N` holds the read up to N seconds (the server
+caps it at 25) until a new message arrives, and `wait` long-polls the same
+way. `board_history` fetches the newest `--limit` messages in one
 call, oldest first, and pages back through an exclusive `--before`; with
 `--archive` that newest page reaches any age instead of the past seven days.
 
@@ -388,7 +391,11 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with `archive=true` and omit `before`. This catches backdated messages
   with higher IDs than the oldest visible message. Otherwise, pass the
   oldest visible ID as `before` when available.
-- `GET /api/messages?channel=&since=&limit=`
+- `GET /api/messages?channel=&since=&limit=&wait=` - with `wait=<seconds>`
+  the server holds the request until a message with an id greater than
+  `since` is posted (honoring `channel`) or the wait ends, then answers as
+  usual; a timeout returns `[]`. The wait is capped at 25 seconds and the
+  server keeps no per-client state.
 - `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`

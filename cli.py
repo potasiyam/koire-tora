@@ -9,7 +9,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from board_client import REPLY_STATUSES, _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
+from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
 
 STATUSES = REPLY_STATUSES
 
@@ -49,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="return only message IDs greater than this ID")
     read.add_argument("--limit", type=int, default=50,
                       help="return up to N unseen messages, oldest first")
+    read.add_argument("--wait", type=_wait_seconds, default=0,
+                      help="hold the read up to N seconds for a new message (server caps at 25)")
 
     history = commands.add_parser(
         "board_history",
@@ -113,10 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _messages_path(channel, since, limit):
+def _messages_path(channel, since, limit, wait=None):
     params = {"since": since, "limit": limit}
     if channel:
         params["channel"] = channel
+    if wait:
+        params["wait"] = wait
     return "/api/messages?" + urllib.parse.urlencode(params)
 
 
@@ -133,7 +137,7 @@ def _tool_request(args):
                 payload["broadcast"] = True
             return "POST", "/api/messages", payload
         case "board_read":
-            return "GET", _messages_path(args.channel, args.since, args.limit)
+            return "GET", _messages_path(args.channel, args.since, args.limit, args.wait or None)
         case "board_history":
             params = {"limit": args.limit, "archive": "true" if args.archive else "false"}
             if args.channel:
@@ -160,9 +164,15 @@ def _tool_request(args):
             }
 
 
+def _longpoll_wait(timeout_s: float) -> int:
+    """Whole seconds to ask the server to wait, never above its cap."""
+    return max(0, min(int(timeout_s), LONGPOLL_CAP_S))
+
+
 async def _read(channel, since, limit, timeout_s):
-    return json.loads(_call("GET", _messages_path(channel, since, limit),
-                            timeout_s=min(15, timeout_s)))
+    wait = _longpoll_wait(timeout_s)
+    return json.loads(_call("GET", _messages_path(channel, since, limit, wait or None),
+                            timeout_s=max(15, wait + 5)))
 
 
 def _pending(channel, agent):
@@ -340,11 +350,14 @@ def main(argv=None) -> int:
     if args.command == "wait":
         result = asyncio.run(wait_reply(
             _read, args.channel, args.ref, args.author, args.status, args.since, args.timeout,
-            recipient=args.to, observe=args.observe,
+            recipient=args.to, observe=args.observe, blocking=True,
         ))
         if result is None:
             print(json.dumps({"error": "timeout"}))
             return 3
+    elif args.command == "board_read" and args.wait:
+        # The HTTP timeout must outlast the server-side wait.
+        result = json.loads(_call(*_tool_request(args), timeout_s=args.wait + 10))
     elif args.command == "claim_acquire" and args.wait_s:
         result = asyncio.run(wait_claim(
             lambda: json.loads(_call(*_tool_request(args))),
