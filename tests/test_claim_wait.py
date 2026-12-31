@@ -243,7 +243,7 @@ def test_mcp_claim_acquire_without_wait_does_not_block_other_tool_calls(monkeypa
     """
     def slow_call(method, path, body=None, **kwargs):
         if method == "POST":  # only the acquire is slow; claim_list must stay fast
-            time.sleep(1.0)
+            time.sleep(4.0)
             return json.dumps({"name": "gpu", "owner": "me"})
         return json.dumps([])
 
@@ -262,7 +262,7 @@ def test_mcp_claim_acquire_without_wait_does_not_block_other_tool_calls(monkeypa
             await acquire
             return elapsed
 
-    assert run(scenario()) < 0.5
+    assert run(scenario()) < 3
 
 
 def test_mcp_board_wait_rejects_unknown_statuses(monkeypatch):

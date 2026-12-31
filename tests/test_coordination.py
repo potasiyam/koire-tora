@@ -430,6 +430,28 @@ def test_wait_reply_respects_deadline_and_board_errors(monkeypatch):
     assert elapsed == 2.5
 
 
+@pytest.mark.parametrize(("timeout_s", "arrives"), [(3, 1.5), (3, 3), (30, 24)])
+def test_wait_reply_finds_a_reply_that_arrives_during_the_last_backoff(monkeypatch, timeout_s, arrives):
+    import board_client
+
+    elapsed = 0
+    reply = {"id": 5, "author": "B", "status": "ACK", "refs": ["1"], "tags": ["to:parent"]}
+
+    async def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    async def read(channel, since, limit, timeout_s):
+        assert timeout_s > 0
+        return [reply] if elapsed >= arrives else []
+
+    monkeypatch.setattr(board_client.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(board_client.asyncio, "sleep", sleep)
+    assert asyncio.run(board_client.wait_reply(
+        read, "c", "1", "B", {"ACK"}, 0, timeout_s, recipient="parent")) == reply
+    assert elapsed <= timeout_s
+
+
 def test_direct_wait_skips_a_relay_and_wrong_recipient_then_accepts_the_ack():
     import board_client
 
