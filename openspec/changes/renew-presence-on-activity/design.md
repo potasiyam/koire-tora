@@ -48,6 +48,9 @@ claims carry `owner`. `GET` requests carry no agent ID.
   the current trust model. Stronger identity is tracked in #16.
 - "Last seen" does not prove that an agent is alive → the dashboard keeps it
   visually separate from live presence.
+- Reads do not renew presence (a `GET` carries no agent ID), so a claim wait or
+  `board_wait` longer than `ttl_s` shows the waiting agent as last seen until
+  its next write → docs tell agents to set `ttl_s >= wait_s`.
 
 ## Migration Plan
 

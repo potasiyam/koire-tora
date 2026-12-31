@@ -13,6 +13,11 @@ from pathlib import Path
 
 BASE_URL = (os.environ.get("KOIRE_TORA_URL") or os.environ.get("MSGBOARD_URL")
             or "http://127.0.0.1:8765").rstrip("/")
+
+# Fixed reply vocabulary shared by the CLI and the MCP tools. The board's
+# storage constraint keeps its own copy in db.STATUS_VALUES; a test pins the
+# two together so they cannot drift.
+REPLY_STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
 _TOKEN_FILE = Path(__file__).resolve().parent / "data" / "token.txt"
 
 
@@ -77,6 +82,36 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float):
             continue
         await asyncio.sleep(max(0, min(delay, deadline - time.monotonic())))
         delay = min(delay * 2, 8)
+
+
+async def wait_claim(acquire, list_claims, name: str, owner: str, wait_s: float,
+                     sleep=asyncio.sleep):
+    """Poll the claim list until ``name`` is free, then acquire it.
+
+    ``acquire`` and ``list_claims`` are blocking callables returning decoded
+    JSON. While another owner holds a live claim no acquire request is sent,
+    so the polling writes no conflict history; the final attempt at the
+    deadline is the only refused acquire and returns the standard 409.
+    A lost race (another waiter acquires first) is a real conflict: it is
+    recorded and the wait continues until its deadline.
+    """
+    deadline = time.monotonic() + wait_s
+    delay = 1.0
+    while True:
+        claims = await asyncio.to_thread(list_claims)
+        if isinstance(claims, dict) and "error" in claims:
+            return claims
+        holder = next((c for c in claims if c.get("name") == name and c.get("live")), None)
+        if holder is None or holder.get("owner") == owner:
+            result = await asyncio.to_thread(acquire)
+            if not (isinstance(result, dict) and result.get("error") == 409):
+                return result
+            if time.monotonic() >= deadline:
+                return result
+        elif time.monotonic() >= deadline:
+            return await asyncio.to_thread(acquire)
+        await sleep(max(0.0, min(delay, deadline - time.monotonic())))
+        delay = 2.0
 
 
 def _is_direct_reply(message, ref, author, statuses, recipient, observe):

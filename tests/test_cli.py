@@ -27,7 +27,8 @@ def test_cli_exposes_all_mcp_tools(cli):
     parser = cli.build_parser()
     names = {tool.name for tool in asyncio.run(mcp_server.mcp.list_tools())}
     commands = next(action.choices for action in parser._actions if action.choices)
-    assert set(commands) - {"wait", "pending", "doctor"} == names
+    # board_wait is the MCP form of the CLI's `wait`; pending and doctor are CLI-only.
+    assert set(commands) - {"wait", "pending", "doctor"} == names - {"board_wait"}
     assert {"wait", "pending"} <= set(commands)
 
 
@@ -67,7 +68,9 @@ def test_cli_and_mcp_send_the_same_request(cli, monkeypatch, capsys, tool, kwarg
     monkeypatch.setattr(sys, "stdin", io.StringIO("stdin é"))
     assert cli.main([tool, *options]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True}
-    getattr(mcp_server, tool)(**kwargs)
+    result = getattr(mcp_server, tool)(**kwargs)
+    if asyncio.iscoroutine(result):
+        asyncio.run(result)
     assert len(requests) == 2 and requests[0] == requests[1]
 
 

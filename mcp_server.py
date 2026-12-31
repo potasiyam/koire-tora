@@ -8,11 +8,13 @@ Run:  python mcp_server.py
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import _call
+from board_client import REPLY_STATUSES, _call, wait_claim, wait_reply
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -96,6 +98,56 @@ def board_history(
 
 
 @mcp.tool()
+async def board_wait(
+    channel: str,
+    ref: str,
+    author: str,
+    statuses: list[str],
+    recipient: str | None = None,
+    observe: bool = False,
+    since: int = 0,
+    timeout_s: float = 60,
+) -> str:
+    """Wait for a reply in one call, spending no model turns while idle.
+
+    Matches the CLI `wait`: the first message after `since` from `author` that
+    references `ref` and has one of `statuses`. Set exactly one of `recipient`
+    (a direct reply tagged to:<recipient>) or `observe` (a peer reply meant for
+    someone else); both modes ignore via:relay messages. Pass your last seen
+    message id as `since`, or the wait rereads the channel from the start.
+    timeout_s: 1-300, default 60. Some hosts stop long tool calls - repeat a
+    shorter wait instead. Returns {"error": "timeout"} when nothing matched.
+    """
+    if (recipient is not None) == observe:
+        return json.dumps({"error": "set exactly one of recipient or observe"})
+    if recipient is not None and not recipient:
+        return json.dumps({"error": "recipient must not be empty"})
+    if not statuses:
+        return json.dumps({"error": "statuses must not be empty"})
+    unknown = sorted(set(statuses) - set(REPLY_STATUSES))
+    if unknown:
+        return json.dumps({"error": f"unknown statuses: {', '.join(unknown)}"})
+    if not 0 < timeout_s <= 300:
+        return json.dumps({"error": "timeout_s must be greater than 0 and at most 300"})
+    result = await wait_reply(
+        _read_messages, channel, ref, author, set(statuses), since, timeout_s,
+        recipient=recipient, observe=observe,
+    )
+    return json.dumps(result if result is not None else {"error": "timeout"}, ensure_ascii=False)
+
+
+async def _read_messages(channel, since, limit, timeout_s):
+    params = {"since": since, "limit": limit}
+    if channel:
+        params["channel"] = channel
+    raw = await asyncio.to_thread(
+        _call, "GET", "/api/messages?" + urllib.parse.urlencode(params),
+        timeout_s=min(15, max(1, timeout_s)),
+    )
+    return json.loads(raw)
+
+
+@mcp.tool()
 def board_events(since_id: int = 0, limit: int = 50) -> str:
     """Read coordination events (append-only history) from the board.
 
@@ -114,10 +166,29 @@ def board_events(since_id: int = 0, limit: int = 50) -> str:
 
 
 @mcp.tool()
-def claim_acquire(name: str, owner: str, ttl_s: int = 120, note: str | None = None) -> str:
-    """Acquire an exclusive named claim (e.g. 'gpu', 'build'). Fails if someone else holds it."""
-    return _call("POST", "/api/claims",
-                 {"name": name, "owner": owner, "ttl_s": ttl_s, "note": note})
+async def claim_acquire(name: str, owner: str, ttl_s: int = 120, note: str | None = None,
+                        wait_s: int = 0) -> str:
+    """Acquire an exclusive named claim (e.g. 'gpu', 'build'). Fails if someone else holds it.
+
+    wait_s: seconds (0-300, default 0) to wait for a held claim to be released.
+        The wait polls the claim list and sends no acquire while another owner
+        holds the claim, so polling adds no conflict events; the final attempt
+        at the deadline returns the standard 409. Keep it at 60 or less over
+        MCP if your host stops long tool calls. A cancelled wait cannot abort
+        an acquire request already in flight, so the claim may be taken with
+        nobody using it; it then lapses at its TTL.
+    """
+    if not 0 <= wait_s <= 300:
+        return json.dumps({"error": "wait_s must be between 0 and 300"})
+    payload = {"name": name, "owner": owner, "ttl_s": ttl_s, "note": note}
+    if wait_s == 0:
+        return await asyncio.to_thread(_call, "POST", "/api/claims", payload)
+    result = await wait_claim(
+        lambda: json.loads(_call("POST", "/api/claims", payload)),
+        lambda: json.loads(_call("GET", "/api/claims")),
+        name, owner, wait_s,
+    )
+    return json.dumps(result, ensure_ascii=False)
 
 
 @mcp.tool()
@@ -137,7 +208,12 @@ def claim_list() -> str:
 
 @mcp.tool()
 def presence_set(agent: str, status: str, ttl_s: int = 120) -> str:
-    """Announce what an agent is doing right now (shows in the web UI presence line)."""
+    """Announce what an agent is doing right now (shows in the web UI presence line).
+
+    Board activity renews it: posting a message or acquiring, renewing,
+    releasing or being refused a claim resets the expiry to this ttl_s.
+    Set ttl_s to cover your longest quiet step (a build, a sandbox run).
+    """
     return _call("PUT", "/api/presence", {"agent": agent, "status": status, "ttl_s": ttl_s})
 
 

@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import db  # noqa: E402
+import board_client  # noqa: E402
 from app import TOKEN_PLACEHOLDER, create_app  # noqa: E402
 
 
@@ -198,6 +199,149 @@ def test_presence(board):
     r = client.get("/api/presence", headers=auth(token))
     assert [p["agent"] for p in r.json()] == ["hermes"]
     assert r.json()[0]["status"] == "building"
+    assert r.json()[0]["live"] is True and r.json()[0]["last_seen"] <= r.json()[0]["expires_at"]
+
+
+def presence_row(client, token, agent="worker"):
+    rows = [p for p in client.get("/api/presence", headers=auth(token)).json() if p["agent"] == agent]
+    return rows[0] if rows else None
+
+
+def test_post_renews_presence_with_chosen_ttl(board):
+    client, token = board
+    headers = auth(token)
+    client.put("/api/presence", json={"agent": "worker", "status": "building", "ttl_s": 900}, headers=headers)
+    before = presence_row(client, token)["expires_at"]
+    time.sleep(0.05)
+    client.post("/api/messages", json={"channel": "c", "author": "worker", "body": "still here"}, headers=headers)
+    after = presence_row(client, token)
+    assert after["expires_at"] > before
+    assert after["status"] == "building"
+    assert after["expires_in"] > 800  # the chosen TTL, not a fixed 120 s
+    # Renewal writes no presence_set event: only the initial PUT is recorded.
+    events = client.get("/api/events?type=presence_set", headers=headers).json()
+    assert [e["agent"] for e in events] == ["worker"] and len(events) == 1
+
+
+def test_failed_post_rolls_back_presence_renewal(tmp_path):
+    path = db.init_db(tmp_path / "board.db")
+    conn = db.connect(path)
+    try:
+        db.set_presence(conn, "worker", "building", 120)
+        before = db.list_presence(conn)[0]["expires_at"]
+        time.sleep(0.05)
+        with pytest.raises(Exception):
+            db.add_message(conn, "c", "worker", "x" * (db.MAX_BODY_BYTES + 1))
+        assert db.list_presence(conn)[0]["expires_at"] == before
+    finally:
+        conn.close()
+
+
+def test_claim_calls_renew_presence(board):
+    client, token = board
+    headers = auth(token)
+    client.put("/api/presence", json={"agent": "worker", "status": "building", "ttl_s": 120}, headers=headers)
+    before = presence_row(client, token)["expires_at"]
+    time.sleep(0.05)
+    client.post("/api/claims", json={"name": "gpu", "owner": "worker", "ttl_s": 60}, headers=headers)
+    acquired = presence_row(client, token)["expires_at"]
+    assert acquired > before
+    time.sleep(0.05)
+    client.delete("/api/claims/gpu?owner=worker", headers=headers)
+    assert presence_row(client, token)["expires_at"] == acquired  # a release is not activity
+
+
+def test_human_release_does_not_revive_an_expired_agent(board):
+    client, token = board
+    headers = auth(token)
+    client.post("/api/claims", json={"name": "gpu", "owner": "worker", "ttl_s": 60}, headers=headers)
+    client.put("/api/presence", json={"agent": "worker", "status": "building", "ttl_s": 1}, headers=headers)
+    time.sleep(1.1)
+    assert presence_row(client, token) is None
+    assert client.delete("/api/claims/gpu?owner=worker", headers=headers).status_code == 200
+    assert presence_row(client, token) is None
+
+
+def test_recent_presence_rejects_an_unbounded_window(board):
+    client, token = board
+    assert client.get("/api/presence?recent_s=86401", headers=auth(token)).status_code == 422
+    assert client.get("/api/presence?recent_s=86400", headers=auth(token)).status_code == 200
+
+
+def test_reply_statuses_match_the_board_constraint():
+    assert set(board_client.REPLY_STATUSES) == set(db.STATUS_VALUES)
+
+
+def test_refused_claim_renews_presence(board):
+    client, token = board
+    headers = auth(token)
+    client.post("/api/claims", json={"name": "gpu", "owner": "holder", "ttl_s": 60}, headers=headers)
+    client.put("/api/presence", json={"agent": "worker", "status": "waiting", "ttl_s": 120}, headers=headers)
+    before = presence_row(client, token)["expires_at"]
+    time.sleep(0.05)
+    assert client.post("/api/claims", json={"name": "gpu", "owner": "worker", "ttl_s": 60}, headers=headers).status_code == 409
+    assert presence_row(client, token)["expires_at"] > before
+
+
+def test_activity_restores_expired_presence(board):
+    client, token = board
+    headers = auth(token)
+    client.put("/api/presence", json={"agent": "worker", "status": "napping", "ttl_s": 1}, headers=headers)
+    time.sleep(1.1)
+    assert presence_row(client, token) is None
+    client.post("/api/messages", json={"channel": "c", "author": "worker", "body": "back"}, headers=headers)
+    row = presence_row(client, token)
+    assert row["status"] == "napping" and row["live"] is True
+
+
+def test_activity_does_not_create_presence(board):
+    client, token = board
+    client.post("/api/messages", json={"channel": "c", "author": "ghost", "body": "hi"}, headers=auth(token))
+    assert presence_row(client, token, "ghost") is None
+
+
+def test_replayed_post_does_not_renew_presence(board):
+    client, token = board
+    headers = auth(token)
+    client.put("/api/presence", json={"agent": "worker", "status": "building", "ttl_s": 120}, headers=headers)
+    client.post("/api/messages", json={"channel": "c", "author": "worker", "body": "one",
+                                       "client_ref": "step-1"}, headers=headers)
+    before = presence_row(client, token)["expires_at"]
+    time.sleep(0.05)
+    client.post("/api/messages", json={"channel": "c", "author": "worker", "body": "one",
+                                       "client_ref": "step-1"}, headers=headers)
+    assert presence_row(client, token)["expires_at"] == before
+
+
+def test_recent_presence_window(board):
+    client, token = board
+    headers = auth(token)
+    client.put("/api/presence", json={"agent": "worker", "status": "napping", "ttl_s": 1}, headers=headers)
+    time.sleep(1.1)
+    assert client.get("/api/presence", headers=headers).json() == []
+    recent = client.get("/api/presence?recent_s=3600", headers=headers).json()
+    assert [p["agent"] for p in recent] == ["worker"]
+    assert recent[0]["live"] is False
+    assert recent[0]["last_seen"] == recent[0]["expires_at"] - 1
+    assert 1 <= recent[0]["last_seen_in"] <= 5  # server-computed age, no browser clock
+
+
+def test_presence_migration_from_old_board(tmp_path):
+    path = tmp_path / "old.db"
+    conn = db.connect(path)
+    conn.executescript(
+        "CREATE TABLE presence (agent TEXT PRIMARY KEY, status TEXT NOT NULL, expires_at REAL NOT NULL);"
+        "INSERT INTO presence VALUES ('old', 'still here', 1e12);"
+    )
+    conn.close()
+    db.init_db(path)
+    conn = db.connect(path)
+    try:
+        entries = db.list_presence(conn)
+    finally:
+        conn.close()
+    assert entries[0]["agent"] == "old" and entries[0]["live"] is True
+    assert entries[0]["last_seen"] == 1e12 - db.DEFAULT_PRESENCE_TTL_S
 
 
 def test_token_required_for_api(board):
@@ -218,6 +362,7 @@ def test_web_ui_served_with_injected_token(board):
     html = r.text
     for element_id in ("channels", "feed", "claims", "presence", "post-form"):
         assert f'id="{element_id}"' in html
+    assert "recent_s=3600" in html
     assert TOKEN_PLACEHOLDER not in html
     assert token in html
 

@@ -54,6 +54,9 @@ STATUS_CHECK = "status IS NULL OR status IN ({})".format(
     ", ".join(f"'{value}'" for value in STATUS_VALUES)
 )
 
+# Presence TTL used when a row predates the stored ttl_s column.
+DEFAULT_PRESENCE_TTL_S = 120.0
+
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS channels (
     name TEXT PRIMARY KEY,
@@ -79,7 +82,8 @@ CREATE TABLE IF NOT EXISTS claims (
 CREATE TABLE IF NOT EXISTS presence (
     agent TEXT PRIMARY KEY,
     status TEXT NOT NULL,
-    expires_at REAL NOT NULL
+    expires_at REAL NOT NULL,
+    ttl_s REAL
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,6 +115,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
     if "client_ref" not in columns:
         conn.execute("ALTER TABLE messages ADD COLUMN client_ref TEXT")
+    presence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(presence)")}
+    if "ttl_s" not in presence_columns:
+        # Nullable and unbackfilled: a row from an older board keeps the
+        # default TTL for renewal and last-seen math.
+        conn.execute("ALTER TABLE presence ADD COLUMN ttl_s REAL")
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_client_ref"
         " ON messages(author, client_ref) WHERE client_ref IS NOT NULL"
@@ -223,6 +232,7 @@ def add_message(
             status=status,
             body=json.dumps({"message_id": msg_id}),
         )
+        _renew_presence(conn, author)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
@@ -413,6 +423,9 @@ def acquire_claim(
                 to_agent=row["owner"],
                 body=json.dumps({"claim": name, "holder": row["owner"]}),
             )
+            # A refused claim is still activity: renew the asking agent's
+            # presence in the same transaction, then commit the trace.
+            _renew_presence(conn, owner)
             conn.execute("COMMIT")
             raise ClaimConflict(
                 f"claim {name!r} is held by {row['owner']!r} until {row['expires_at']:.0f}",
@@ -453,6 +466,7 @@ def acquire_claim(
             agent=owner,
             body=json.dumps({"claim": name, "ttl_s": ttl_s}),
         )
+        _renew_presence(conn, owner)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
@@ -503,6 +517,21 @@ def list_claims(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 # presence
 # --------------------------------------------------------------------------
 
+def _renew_presence(conn: sqlite3.Connection, agent: str) -> None:
+    """Extend an existing presence row as part of the caller's transaction.
+
+    Board activity keeps working agents visible (#17): a post or claim call
+    refreshes the agent's own TTL. Existing rows only - activity never
+    announces an agent that has not set presence, because there is no status
+    text to show. An expired row is restored with its previous status.
+    Writes no event: the caller already records one for its own action.
+    """
+    conn.execute(
+        "UPDATE presence SET expires_at = ? + COALESCE(ttl_s, ?) WHERE agent = ?",
+        (time.time(), DEFAULT_PRESENCE_TTL_S, agent),
+    )
+
+
 def set_presence(
     conn: sqlite3.Connection, agent: str, status: str, ttl_s: float
 ) -> dict[str, Any]:
@@ -512,10 +541,11 @@ def set_presence(
         expires = time.time() + ttl_s
         conn.execute(
             """
-            INSERT INTO presence(agent, status, expires_at) VALUES (?, ?, ?)
-            ON CONFLICT(agent) DO UPDATE SET status = excluded.status, expires_at = excluded.expires_at
+            INSERT INTO presence(agent, status, expires_at, ttl_s) VALUES (?, ?, ?, ?)
+            ON CONFLICT(agent) DO UPDATE SET status = excluded.status,
+                expires_at = excluded.expires_at, ttl_s = excluded.ttl_s
             """,
-            (agent, status, expires),
+            (agent, status, expires, ttl_s),
         )
         record_event(
             conn,
@@ -531,17 +561,31 @@ def set_presence(
     return {"agent": agent, "status": status, "expires_at": expires}
 
 
-def list_presence(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def list_presence(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[str, Any]]:
+    """Live agents, plus agents expired within the last ``recent_s`` seconds.
+
+    ``last_seen`` is derived as ``expires_at - ttl_s``: every write sets both
+    from the same clock, so no second column is needed. A row from a board
+    that predates the stored TTL falls back to the default.
+    """
     now = time.time()
+    horizon = now - recent_s if recent_s > 0 else now
     rows = conn.execute(
-        "SELECT * FROM presence WHERE expires_at > ? ORDER BY agent", (now,)
+        "SELECT * FROM presence WHERE expires_at > ? ORDER BY agent", (horizon,)
     )
-    return [
-        {
-            "agent": r["agent"],
-            "status": r["status"],
-            "expires_at": r["expires_at"],
-            "expires_in": round(r["expires_at"] - now, 3),
-        }
-        for r in rows
-    ]
+    entries = []
+    for row in rows:
+        ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
+        last_seen = row["expires_at"] - ttl
+        entries.append({
+            "agent": row["agent"],
+            "status": row["status"],
+            "expires_at": row["expires_at"],
+            "expires_in": round(row["expires_at"] - now, 3),
+            "live": row["expires_at"] > now,
+            "last_seen": last_seen,
+            # Server-computed age, so a dashboard never mixes its own clock
+            # with these epochs (skew would show "last seen expired ago").
+            "last_seen_in": round(now - last_seen, 3),
+        })
+    return entries

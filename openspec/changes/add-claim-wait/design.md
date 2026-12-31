@@ -24,7 +24,21 @@ and share a 40-thread pool. The client HTTP timeout is 15 s.
 1. **Wait in the client.** A server-side wait would hold one of the 40
    threads for each waiter and exceed the 15 s HTTP timeout. It could also
    grant a claim to a client that already disconnected. REST callers can use
-   the same loop.
+   the same loop:
+
+   ```
+   deadline = now + wait_s
+   while True:
+       claims = GET /api/claims
+       held = a live claim named <name> owned by someone else
+       if not held:
+           result = POST /api/claims
+           if result is not 409: return result
+           if now >= deadline: return result
+       elif now >= deadline:
+           return POST /api/claims          # the standard 409
+       sleep(min(1s, remaining)); then 2s steps
+   ```
 2. **Poll `GET /api/claims`, then acquire.** Repeating the `POST` would write
    a conflict event and a log line on each attempt. The client sends the
    `POST` only when the claim is absent, expired or already its own.
