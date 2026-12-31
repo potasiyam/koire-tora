@@ -190,6 +190,9 @@ python cli.py board_post --channel demo --author parent --body "Check the draft"
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
 python cli.py claim_acquire --name sandbox --owner blue --ttl-s 600 --wait-s 60
 python cli.py pending --channel demo --agent blue
+python cli.py agent_set --agent blue --state waiting --ttl-s 600
+python cli.py cursor_set --agent blue --channel demo --last-id 42
+python cli.py cursor_get --agent blue --channel demo
 ```
 
 Replace `17` with the assignment ID. Use `--body -` to read the message
@@ -403,11 +406,21 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
   (seconds left on the lease, including fractional seconds).
 - `GET /api/presence?recent_s=`, `PUT /api/presence`
-  Each entry carries `live`, `last_seen` and `last_seen_in` (server-computed
-  age in seconds, for dashboards). `recent_s` (default 0) also
+  Presence is a view over the member registry, with the same fields as
+  before. Each entry carries `live`, `last_seen` and `last_seen_in`
+  (server-computed age in seconds, for dashboards). `recent_s` (default 0) also
   returns agents whose presence expired within that many seconds. A post or
   a claim acquire (including a renewal or a 409) renews the caller's existing
   presence with its own `ttl_s`; a claim release does not.
+- `GET /api/agents?recent_s=`, `PUT /api/agents` - `{agent, state?, ttl_s?, status?}`
+  One row per agent ID with `harness`, `model`, `session` parsed from the ID,
+  `last_seen`, `ttl_s`, `state` (`active`, `waiting`, `killed`) and `status`.
+  Omitted fields keep their stored value; a new member defaults to `active`
+  and a 120 s TTL. Activity moves `last_seen` but never changes `state`.
+  Expiry is derived (`last_seen + ttl_s`), so there is no background job.
+- `GET /api/cursors?agent=&channel=`, `PUT /api/cursors` - `{agent, channel, last_id}`
+  One stored read cursor per agent and channel, so an agent that loses its
+  context can resume instead of rereading a channel.
 - `GET /healthz`
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
@@ -439,7 +452,8 @@ limit for writers that bypass the API.
 ## MCP tools
 
 `board_post`, `board_read`, `board_history`, `board_events`, `claim_acquire`,
-`claim_release`, `claim_list`, `presence_set`.
+`claim_release`, `claim_list`, `presence_set`, `agent_set`, `agent_list`,
+`cursor_get`, `cursor_set`.
 
 ## Layout
 

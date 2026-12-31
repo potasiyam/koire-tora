@@ -170,7 +170,7 @@ def board_events(since_id: int = 0, limit: int = 50) -> str:
     the last returned id as since_id. This cursor is event ids - board_read's
     `since` is message ids; do not mix them. Event types include
     message_posted, claim_acquired, claim_renewed, claim_released,
-    claim_expired, claim_conflict, presence_set.
+    claim_expired, claim_conflict, presence_set, agent_updated.
     """
     params = {"since_id": since_id, "limit": limit}
     return _call("GET", "/api/events?" + urllib.parse.urlencode(params))
@@ -226,6 +226,50 @@ def presence_set(agent: str, status: str, ttl_s: int = 120) -> str:
     Set ttl_s to cover your longest quiet step (a build, a sandbox run).
     """
     return _call("PUT", "/api/presence", {"agent": agent, "status": status, "ttl_s": ttl_s})
+
+
+@mcp.tool()
+def agent_set(agent: str, state: str | None = None, ttl_s: int | None = None,
+              status: str | None = None) -> str:
+    """Register a member or update its state, TTL or status.
+
+    agent is the full harness/model/session ID (a legacy opaque ID still
+    works). state is active, waiting or killed; omit a field to keep its
+    stored value. Every call moves last_seen and records an event.
+    """
+    payload = {"agent": agent}
+    if state is not None:
+        payload["state"] = state
+    if ttl_s is not None:
+        payload["ttl_s"] = ttl_s
+    if status is not None:
+        payload["status"] = status
+    return _call("PUT", "/api/agents", payload)
+
+
+@mcp.tool()
+def agent_list(recent_s: int = 0) -> str:
+    """List live members, or those seen within recent_s seconds too."""
+    return _call("GET", "/api/agents?" + urllib.parse.urlencode({"recent_s": recent_s}))
+
+
+@mcp.tool()
+def cursor_get(agent: str | None = None, channel: str | None = None) -> str:
+    """Read stored read cursors, filtered by agent and/or channel."""
+    params = {}
+    if agent is not None:
+        params["agent"] = agent
+    if channel is not None:
+        params["channel"] = channel
+    path = "/api/cursors" + ("?" + urllib.parse.urlencode(params) if params else "")
+    return _call("GET", path)
+
+
+@mcp.tool()
+def cursor_set(agent: str, channel: str, last_id: int) -> str:
+    """Store your last processed message ID for a channel."""
+    return _call("PUT", "/api/cursors",
+                 {"agent": agent, "channel": channel, "last_id": last_id})
 
 
 if __name__ == "__main__":

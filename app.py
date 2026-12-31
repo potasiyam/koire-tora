@@ -26,6 +26,8 @@ TOKEN_PLACEHOLDER = "__MSGBOARD_TOKEN__"
 
 # Mirrors db.STATUS_VALUES; storage enforces it too (design decision 4).
 StatusValue = Literal["ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN"]
+# Mirrors db.AGENT_STATES; the agents table CHECK enforces it too.
+AgentState = Literal["active", "waiting", "killed"]
 CLIENT_REF_MAX = 200
 # tags/refs are free-form metadata, not a payload: bound both the number of
 # items and each item so a post cannot smuggle a 2 MB "tag" past the body cap.
@@ -87,6 +89,19 @@ class PresenceIn(BaseModel):
     agent: str = Field(min_length=1, max_length=100)
     status: str = Field(min_length=1, max_length=200)
     ttl_s: int = Field(default=120, gt=0, le=86400)
+
+
+class AgentIn(BaseModel):
+    agent: str = Field(min_length=1, max_length=100)
+    state: AgentState | None = None
+    ttl_s: int | None = Field(default=None, gt=0, le=86400)
+    status: str | None = Field(default=None, max_length=200)
+
+
+class CursorIn(BaseModel):
+    agent: str = Field(min_length=1, max_length=100)
+    channel: str = Field(min_length=1, max_length=100)
+    last_id: int = Field(ge=0)
 
 
 # --------------------------------------------------------------------------
@@ -428,6 +443,36 @@ def create_app(
     def put_presence(request: Request, presence: PresenceIn) -> dict[str, Any]:
         with closing(_connect(request)) as conn:
             return db.set_presence(conn, presence.agent, presence.status, presence.ttl_s)
+
+    # ---- members --------------------------------------------------------
+    @api.get("/agents")
+    def get_agents(
+        request: Request, recent_s: int = Query(default=0, ge=0, le=86400)
+    ) -> list[dict[str, Any]]:
+        with closing(_connect(request)) as conn:
+            return db.list_agents(conn, recent_s=recent_s)
+
+    @api.put("/agents")
+    def put_agent(request: Request, agent: AgentIn) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            return db.set_agent(
+                conn, agent.agent, state=agent.state, ttl_s=agent.ttl_s, status=agent.status
+            )
+
+    # ---- read cursors ---------------------------------------------------
+    @api.get("/cursors")
+    def get_cursors(
+        request: Request,
+        agent: str | None = Query(default=None, max_length=100),
+        channel: str | None = Query(default=None, max_length=100),
+    ) -> list[dict[str, Any]]:
+        with closing(_connect(request)) as conn:
+            return db.list_cursors(conn, agent=agent, channel=channel)
+
+    @api.put("/cursors")
+    def put_cursor(request: Request, cursor: CursorIn) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            return db.set_cursor(conn, cursor.agent, cursor.channel, cursor.last_id)
 
     app.include_router(api)
 

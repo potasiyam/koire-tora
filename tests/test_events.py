@@ -315,5 +315,5 @@ def test_claim_and_presence_writes_roll_back_when_event_write_fails(conn, monkey
     claim = conn.execute("SELECT * FROM claims WHERE name = 'gpu'").fetchone()
     assert claim["owner"] == "alice"
     assert claim["expires_at"] == acquired["expires_at"]  # renewal rolled back
-    assert conn.execute("SELECT status FROM presence WHERE agent = 'hermes'").fetchone()[0] == "idle"
+    assert conn.execute("SELECT status FROM agents WHERE agent = 'hermes'").fetchone()[0] == "idle"
     assert [e["type"] for e in db.list_events(conn)] == ["claim_acquired", "presence_set"]
