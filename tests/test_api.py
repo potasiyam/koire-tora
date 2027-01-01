@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -141,6 +142,29 @@ def test_claim_release_permissions(board):
 
     r = client.delete("/api/claims/deploy?owner=alice", headers=auth(token))
     assert r.status_code == 404
+
+
+@pytest.mark.parametrize("name", ["/abs/path/doc.md", "file:~/notes/doc.md", "a//b"])
+def test_claim_with_slashes_can_be_released(board, name):
+    client, token = board
+    client.post("/api/claims", json={"name": name, "owner": "alice", "ttl_s": 60}, headers=auth(token))
+
+    r = client.delete(f"/api/claims/{quote(name, safe='')}?owner=alice", headers=auth(token))
+    assert r.status_code == 200
+    assert r.json()["name"] == name
+    assert client.get("/api/claims", headers=auth(token)).json() == []
+
+
+def test_release_response_does_not_look_like_a_held_claim(board):
+    client, token = board
+    held = client.post("/api/claims", json={"name": "deploy", "owner": "alice", "ttl_s": 60},
+                       headers=auth(token)).json()
+    assert held["live"] is True
+
+    released = client.delete("/api/claims/deploy?owner=alice", headers=auth(token)).json()
+    assert released["released"] is True
+    assert released["live"] is False
+    assert released["expires_in"] == 0
 
 
 def test_two_thread_claim_race_exactly_one_winner(tmp_path):

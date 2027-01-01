@@ -392,6 +392,7 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 - `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
+  (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)
   If another agent holds the claim, `POST /api/claims` returns HTTP 409
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
   (seconds left on the lease, including fractional seconds).

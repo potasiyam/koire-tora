@@ -483,8 +483,6 @@ def release_claim(
 ) -> dict[str, Any]:
     conn.execute("BEGIN IMMEDIATE")
     try:
-        # After the lock: a busy wait must not make the returned view stale.
-        now = time.time()
         row = conn.execute("SELECT * FROM claims WHERE name = ?", (name,)).fetchone()
         if row is None:
             conn.execute("ROLLBACK")
@@ -504,7 +502,7 @@ def release_claim(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return _claim_row(row, now)
+    return {**_claim_row(row), "expires_in": 0.0, "live": False, "released": True}
 
 
 def list_claims(conn: sqlite3.Connection) -> list[dict[str, Any]]:
