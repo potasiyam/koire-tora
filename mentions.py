@@ -9,8 +9,8 @@ rules are line-based and deliberately small:
 - Trailing punctuation is not part of the name.
 - Lines inside a fenced code block, and lines whose first non-space
   character is ``>``, are ignored. A fence opens with three or more
-  backticks or tildes and closes only on a run of the same character at
-  least as long; an unclosed fence ignores the rest of the body.
+  backticks or tildes and closes only on a bare run of the same character
+  at least as long (no info string); an unclosed fence ignores the rest.
 - Names are compared case-insensitively; the first spelling is kept.
 - ``@all`` is a recipient only with ``broadcast``. Without it the name is
   dropped and a warning tag is added, because nothing fans out to the whole
@@ -40,7 +40,7 @@ def _addressed_lines(body: str) -> Iterator[str]:
             # CommonMark-style close: a run of the same character at least as
             # long as the opening one. A shorter run is content, not a close.
             run = len(stripped) - len(stripped.lstrip(fence))
-            if run >= fence_len:
+            if run >= fence_len and not stripped[run:].strip():
                 fence = None
             continue
         opening = _FENCE_RE.match(stripped)

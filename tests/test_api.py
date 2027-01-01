@@ -147,12 +147,23 @@ def test_claim_release_permissions(board):
 @pytest.mark.parametrize("name", ["/abs/path/doc.md", "file:~/notes/doc.md", "a//b"])
 def test_claim_with_slashes_can_be_released(board, name):
     client, token = board
-    client.post("/api/claims", json={"name": name, "owner": "alice", "ttl_s": 60}, headers=auth(token))
+    acquired = client.post("/api/claims", json={"name": name, "owner": "alice", "ttl_s": 60}, headers=auth(token))
+    assert acquired.status_code == 201
 
     r = client.delete(f"/api/claims/{quote(name, safe='')}?owner=alice", headers=auth(token))
     assert r.status_code == 200
     assert r.json()["name"] == name
     assert client.get("/api/claims", headers=auth(token)).json() == []
+
+
+def test_slash_claim_owner_mismatch_is_409(board):
+    client, token = board
+    name = "file:/abs/path/doc.md"
+    client.post("/api/claims", json={"name": name, "owner": "alice", "ttl_s": 60}, headers=auth(token))
+
+    r = client.delete(f"/api/claims/{quote(name, safe='')}?owner=bob", headers=auth(token))
+    assert r.status_code == 409
+    assert client.get("/api/claims", headers=auth(token)).json()[0]["owner"] == "alice"
 
 
 def test_release_response_does_not_look_like_a_held_claim(board):

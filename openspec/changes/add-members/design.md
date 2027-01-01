@@ -36,9 +36,11 @@ opaque IDs (`parent`, `blue`) are valid and must keep working.
 3. **Copy from `presence` on every init.** Old presence rows are copied with
    `INSERT OR IGNORE` (`last_seen = expires_at - ttl_s`, state `active`) each
    time the database opens; a row already in `agents` is left untouched. That
-   is what makes a rollback safe: an older build writing `presence` again is
-   picked up on the next upgrade, while nothing is ever overwritten. The old
-   table is kept for rollback rather than dropped in the same release.
+   makes a rollback safe for rows that were never copied: an older build
+   writing a new `presence` row is picked up on the next upgrade. An *update*
+   to an already-copied row is not picked up - `INSERT OR IGNORE` never
+   refreshes `agents` - which is accepted because the legacy table exists only
+   for rollback. The old table is kept rather than dropped in the same release.
 4. **State is explicit; activity is not a state change.** `PUT /api/agents`
    sets `active`, `waiting` or `killed` (CHECK-constrained), and every call
    moves `last_seen`. A presence heartbeat or a post only moves `last_seen`;

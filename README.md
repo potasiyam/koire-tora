@@ -405,10 +405,11 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 - `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
-  (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)
   If another agent holds the claim, `POST /api/claims` returns HTTP 409
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
   (seconds left on the lease, including fractional seconds).
+  URL-encode the name for `DELETE`; slashes are allowed. The reply has
+  `released: true`, `live: false` and `expires_in: 0`.
 - `GET /api/presence?recent_s=`, `PUT /api/presence`
   Presence is a view over the member registry, with the same fields as
   before. Each entry carries `live`, `last_seen` and `last_seen_in`

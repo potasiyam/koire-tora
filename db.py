@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS agents (
     state TEXT NOT NULL CHECK ({AGENT_STATE_CHECK}),
     status TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_identity ON agents(harness, model, session);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_identity ON agents(harness, model, session)
+    WHERE model IS NOT NULL AND session IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_agents_last_seen ON agents(last_seen);
 CREATE TABLE IF NOT EXISTS cursors (
     agent TEXT NOT NULL,
@@ -169,8 +170,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE presence ADD COLUMN ttl_s REAL")
     # Members wave (#16): presence becomes a view over agents. Copy old rows on
     # every init with INSERT OR IGNORE: agents is never deleted from, so a row
-    # already copied is untouched, while a row written by an older build after
-    # a rollback is picked up again on the next upgrade. The legacy table stays
+    # already copied is untouched - including an update an older build makes to
+    # it after a rollback, which is not picked up again; only rows that were
+    # never copied are. The legacy table stays
     # (kept for rollback, never read or written by this build).
     for row in conn.execute("SELECT * FROM presence").fetchall():
         ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
@@ -185,6 +187,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_client_ref"
         " ON messages(author, client_ref) WHERE client_ref IS NOT NULL"
     )
+    # The agents triple is unique only when model and session are present:
+    # SQLite treats NULLs as distinct, so legacy opaque IDs must coexist.
+    # Replace the older full unique index, which could not enforce that.
+    index_sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_agents_identity'"
+    ).fetchone()
+    if index_sql is None or "model IS NOT NULL" not in (index_sql["sql"] or ""):
+        conn.execute("DROP INDEX IF EXISTS idx_agents_identity")
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_agents_identity ON agents(harness, model, session)"
+            " WHERE model IS NOT NULL AND session IS NOT NULL"
+        )
     # Body-cap backstop (design decision 7): a CHECK cannot be added to an
     # existing table by ALTER, so use BEFORE INSERT triggers instead. The cap is
     # measured in UTF-8 bytes - length(CAST(NEW.body AS BLOB)) - exactly like the
@@ -566,7 +580,8 @@ def release_claim(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return {**_claim_row(row), "expires_in": 0.0, "live": False, "released": True}
+    return {**_claim_row(row), "expires_at": time.time(), "expires_in": 0.0,
+            "live": False, "released": True}
 
 
 def list_claims(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -739,7 +754,7 @@ def set_agent(
             conn,
             type="agent_updated",
             agent=agent,
-            body=json.dumps({"state": new_state}),
+            body=json.dumps({"state": new_state, "status": new_status, "ttl_s": new_ttl}),
         )
         conn.execute("COMMIT")
     except BaseException:

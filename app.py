@@ -78,8 +78,8 @@ class MessageIn(BaseModel):
     )
     status: StatusValue | None = None
     client_ref: str | None = Field(default=None, min_length=1, max_length=CLIENT_REF_MAX)
-    # Opt-in for @all. Without it an @all mention is stored but flagged with
-    # warning:broadcast-required (#16).
+    # Opt-in for @all. Without it an @all mention is dropped and the post
+    # is tagged warning:broadcast-required (#16).
     broadcast: bool = False
 
 
@@ -347,6 +347,9 @@ def create_app(
             # Take a waiter slot without blocking. When every slot is taken,
             # answer with what exists now rather than pinning one more thread.
             if not waiters.acquire(blocking=False):
+                # A post between the first read and here would otherwise be
+                # missed until the next call: re-read once before giving up.
+                messages = _read_messages(request, channel, since, limit)
                 break
             try:
                 # Read the version first, then the database without the lock:

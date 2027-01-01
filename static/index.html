@@ -26,7 +26,6 @@
     border-bottom: 1px solid var(--line); background: var(--panel);
   }
   header h1 { font: 700 17px/23px var(--mono); margin: 0; color: var(--text); letter-spacing: 0; }
-  header h1 span { display: none; }
   #presence { color: var(--dim); display: block; max-height: none; overflow: visible; padding-top: 12px; }
   #conn { color: var(--dim); font-size: 13px; white-space: nowrap; }
   #conn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: currentColor; }
@@ -73,6 +72,10 @@
   .status-done { color: #91d5a2; }
   .status-ack { color: #8ccaff; }
   .status-nack { color: var(--err); }
+  .status-blocked { color: var(--warn); }
+  .status-needs_human { color: var(--err); }
+  .status-other { color: var(--dim); }
+  .hint { color: var(--dim); font-size: 13px; }
   .msg.arrival { animation: arrival-highlight 1.25s ease-out both; }
   @keyframes arrival-highlight {
     from { background-color: rgb(139 199 163 / 16%); }
@@ -99,7 +102,7 @@
   #post-form .row input { flex: 1 1 0; min-width: 0; }
   button { cursor: pointer; background: var(--panel2); border-color: var(--line); color: var(--text); }
   button:hover { background: #292e32; }
-  button.danger { color: var(--dim); border-color: var(--line); background: transparent; }
+  button.danger { color: var(--err); border-color: var(--err); background: transparent; }
   button.small { padding: 1px 5px; font-size: 13px; }
 
   #board-panel, #presence-panel {
@@ -126,6 +129,7 @@
   #channel-select { display: none; }
   #post-form .row:last-child { align-items: center; }
   #post-form .row:last-child > button { margin-left: auto; min-width: 64px; background: var(--accent); color: #101814; border-color: var(--accent); font-weight: 700; }
+  #post-form .row:last-child > button:hover { filter: brightness(1.1); }
   #claim-form { padding: 0 8px 12px; display: grid; gap: 6px; }
   #flash { font-size: 13px; min-height: 14px; padding: 0 2px; }
   #flash.err { color: var(--err); }
@@ -164,7 +168,8 @@
     #claim-form { padding: 8px 0 0; }
     #claim-form .row input { min-width: 0; }
 
-    input, textarea, select, button { font-size: 13px; }
+    input, textarea, select { font-size: 16px; }
+    button { font-size: 13px; }
     input, select, button { min-height: 44px; }
     button { padding: 6px 12px; }
     button.small { min-height: 32px; padding: 4px 7px; font-size: 13px; }
@@ -289,7 +294,10 @@ function identityHtml(id) {
 }
 function statusTone(status) {
   const value = String(status).toUpperCase();
-  return value === 'DONE' ? 'done' : value === 'ACK' ? 'ack' : value === 'NACK' ? 'nack' : 'other';
+  if (value === 'DONE' || value === 'ACK' || value === 'NACK') return value.toLowerCase();
+  if (value === 'BLOCKED') return 'blocked';
+  if (value === 'NEEDS_HUMAN') return 'needs_human';
+  return 'other';
 }
 function isIncrementalArrival(archive, cursor, agedOut) {
   return !archive && cursor !== null && !agedOut;
@@ -398,7 +406,6 @@ async function loadChannels() {
   nav.appendChild(all);
   const select = $('channel-select');
   select.innerHTML = '<option value="">All channels</option>';
-  select.value = state.channel ?? '';
   const dl = $('channel-list');
   dl.innerHTML = '';
   for (const c of channels) {
@@ -460,7 +467,7 @@ function renderAgents(presence, claims) {
   const active = new Set(live.map(p => p.agent));
   const list = claims.filter(c => c.live);
   const box = $('claims');
-  if (!list.length) { box.innerHTML = '<div class="hint" style="color:#7d8798;font-size:11px">no claims</div>'; return; }
+  if (!list.length) { box.innerHTML = '<div class="hint">no claims</div>'; return; }
   box.innerHTML = '';
   for (const c of list) {
     const el = document.createElement('div');

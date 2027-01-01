@@ -334,6 +334,11 @@ const submit = (id) => run(`$('${id}').onsubmit({ preventDefault() {} })`);
   run("selectChannel(null)");
   assert.strictEqual(elements['channel'].value, '', 'empty form clears when viewing all channels');
 
+  elements['channel'].value = '';
+  elements['channel-select'].value = 'kt-pr-15';
+  elements['channel-select'].dispatch('change', {});
+  assert.strictEqual(elements['channel'].value, 'kt-pr-15', 'channel select drives the compose channel');
+
   console.log('ok');
 })().catch((e) => { console.error(e); process.exit(1); });
 """
