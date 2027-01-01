@@ -337,7 +337,9 @@ def test_board_wait_is_bounded_when_the_board_stalls(monkeypatch):
         elapsed = time.monotonic() - started
     assert "error" in result
     # One read of at most remaining + 1 s, not the stalled responder's 3 s.
-    assert 1 <= elapsed < 2.6
+    # Measured ~2.07 s; 2.4 keeps headroom for load while still failing if the
+    # bound regresses to ~2.5 s.
+    assert 1 <= elapsed < 2.4
 
 
 def test_board_wait_keeps_a_reply_that_arrives_at_the_deadline(monkeypatch):
