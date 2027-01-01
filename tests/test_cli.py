@@ -40,6 +40,8 @@ def test_cli_exposes_all_mcp_tools(cli):
       "--ref", "1", "--ref", "2", "--status", "ACK", "--client-ref", "c:t:ack"]),
     ("board_post", {"channel": "c", "author": "A", "body": "plain"},
      ["--channel", "c", "--author", "A", "--body", "plain"]),
+    ("board_post", {"channel": "c", "author": "A", "body": "hi", "broadcast": True},
+     ["--channel", "c", "--author", "A", "--body", "hi", "--broadcast"]),
     ("board_read", {"channel": "a & b", "since": 7, "limit": 4},
      ["--channel", "a & b", "--since", "7", "--limit", "4"]),
     ("board_read", {}, []),

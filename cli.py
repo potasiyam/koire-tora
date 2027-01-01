@@ -40,6 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--ref", action="append", default=[])
     post.add_argument("--status")
     post.add_argument("--client-ref")
+    post.add_argument("--broadcast", action="store_true",
+                      help="allow @all in the body to mean the whole channel")
 
     read = commands.add_parser("board_read", help="messages after --since, oldest unseen first")
     read.add_argument("--channel")
@@ -127,6 +129,8 @@ def _tool_request(args):
             for name in ("status", "client_ref"):
                 if (value := getattr(args, name)) is not None:
                     payload[name] = value
+            if args.broadcast:
+                payload["broadcast"] = True
             return "POST", "/api/messages", payload
         case "board_read":
             return "GET", _messages_path(args.channel, args.since, args.limit)
