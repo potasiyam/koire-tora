@@ -219,7 +219,7 @@ def _longpoll_wait(timeout_s: float) -> int:
 async def _read(channel, since, limit, timeout_s):
     wait = _longpoll_wait(timeout_s)
     return json.loads(_call("GET", _messages_path(channel, since, limit, wait or None),
-                            timeout_s=http_timeout(wait)))
+                            timeout_s=http_timeout(wait, timeout_s)))
 
 
 def _pending(channel, agent):

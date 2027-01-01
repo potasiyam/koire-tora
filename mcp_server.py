@@ -47,9 +47,10 @@ def board_post(
         message (HTTP 200) and appends no second event, so it is safe to retry
         after a timeout. Use one ref per logical step, e.g. "run-7-step-2".
     broadcast: allow @all in the body to mean the whole channel. Without it,
-        @all is still stored as a mention but the message is tagged
-        warning:broadcast-required. Recipients named @name are always parsed
-        from the body and returned as `mentions` on every read.
+        @all is not a recipient: it is dropped from `mentions` and the message
+        is tagged warning:broadcast-required. The body is stored unchanged
+        either way. Recipients named @name are always parsed from the body and
+        returned as `mentions` on every read.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}
@@ -153,7 +154,7 @@ async def _read_messages(channel, since, limit, timeout_s):
         params["wait"] = wait
     raw = await asyncio.to_thread(
         _call, "GET", "/api/messages?" + urllib.parse.urlencode(params),
-        timeout_s=http_timeout(wait),
+        timeout_s=http_timeout(wait, timeout_s),
     )
     return json.loads(raw)
 

@@ -78,8 +78,8 @@ class MessageIn(BaseModel):
     )
     status: StatusValue | None = None
     client_ref: str | None = Field(default=None, min_length=1, max_length=CLIENT_REF_MAX)
-    # Opt-in for @all. Without it an @all mention is stored but flagged with
-    # warning:broadcast-required (#16).
+    # Opt-in for @all. Without it @all is not a recipient: it is dropped from
+    # mentions and the post is tagged warning:broadcast-required (#16).
     broadcast: bool = False
 
 

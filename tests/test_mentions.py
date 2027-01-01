@@ -58,8 +58,14 @@ def post(client, token, body, **extra):
     ("```\n@blue\n```\n@green", False, ["green"], []),
     # A closing run shorter than the opening run is content, not a close.
     ("````\n@blue\n```\n@green\n````\n@red", False, ["red"], []),
+    # Trailing text after the run keeps the line inside the example (#30).
+    ("~~~js\n~~~js\n@inside\n~~~\n@outside", False, ["outside"], []),
+    ("```python\n```python\n@inside\n```\n@outside", False, ["outside"], []),
+    # Whitespace after the closing run is still a close.
+    ("```\n@blue\n```  \n@green", False, ["green"], []),
     # An unclosed fence ignores the rest of the body.
     ("````\n@blue\n```\n@green", False, [], []),
+    ("```\n@blue\n```js\n@green", False, [], []),
     ("> @blue said hi", False, [], []),
     ("  > quoted @blue", False, [], []),
     ("@all standup", False, [], [BROADCAST_WARNING]),

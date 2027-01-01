@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -261,6 +263,88 @@ def test_http_timeout_outlasts_the_wait_within_bounds():
     assert board_client.http_timeout(1) == 6
     assert board_client.http_timeout(board_client.LONGPOLL_CAP_S) == 30
     assert board_client.http_timeout(300) == 30
+
+
+def test_http_timeout_is_bounded_by_a_reply_budget():
+    # Remaining deadline plus the 1 s allowance the wait spec documents.
+    assert board_client.http_timeout(1, 1) == 2
+    assert board_client.http_timeout(5, 3) == 4
+    assert board_client.http_timeout(board_client.LONGPOLL_CAP_S,
+                                     board_client.LONGPOLL_CAP_S) == 26
+    # A budget never extends the timeout past the plain bound.
+    assert board_client.http_timeout(300, 300) == 30
+
+
+def test_reply_reads_pass_the_remaining_budget_to_the_http_timeout(monkeypatch):
+    calls = []
+
+    def call(method, path, body=None, **options):
+        calls.append((path, options.get("timeout_s")))
+        return "[]"
+
+    monkeypatch.setattr(mcp_server, "_call", call)
+    asyncio.run(mcp_server._read_messages("c", 0, 50, 1.0))
+    assert len(calls) == 1
+    path, timeout_s = calls[0]
+    assert "wait=1" in path and timeout_s == 2
+
+    calls.clear()
+    monkeypatch.setattr(cli, "_call", call)
+    asyncio.run(cli._read("c", 0, 50, 1.0))
+    assert len(calls) == 1
+    path, timeout_s = calls[0]
+    assert "wait=1" in path and timeout_s == 2
+
+
+@contextlib.contextmanager
+def slow_responder(delay, payload="[]"):
+    """A board endpoint that answers ``payload`` after sleeping ``delay``."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            time.sleep(delay)
+            body = payload.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_board_wait_is_bounded_when_the_board_stalls(monkeypatch):
+    with slow_responder(3.0) as url:
+        monkeypatch.setattr(board_client, "BASE_URL", url)
+        monkeypatch.setenv("KOIRE_TORA_TOKEN", "t")
+        started = time.monotonic()
+        result = json.loads(asyncio.run(mcp_server.board_wait(
+            "c", "1", "peer", ["ACK"], recipient="parent", timeout_s=1)))
+        elapsed = time.monotonic() - started
+    assert "error" in result
+    # One read of at most remaining + 1 s, not the stalled responder's 3 s.
+    assert 1 <= elapsed < 2.6
+
+
+def test_board_wait_keeps_a_reply_that_arrives_at_the_deadline(monkeypatch):
+    row = {"id": 5, "author": "peer", "status": "ACK", "refs": ["17"],
+           "tags": ["to:parent"], "body": "ok"}
+    with slow_responder(1.05, json.dumps([row])) as url:
+        monkeypatch.setattr(board_client, "BASE_URL", url)
+        monkeypatch.setenv("KOIRE_TORA_TOKEN", "t")
+        result = json.loads(asyncio.run(mcp_server.board_wait(
+            "c", "17", "peer", ["ACK"], recipient="parent", timeout_s=1)))
+    assert result["id"] == 5
 
 
 def test_cli_board_read_caps_the_forwarded_wait(monkeypatch):
