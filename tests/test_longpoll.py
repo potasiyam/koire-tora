@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -301,6 +302,26 @@ def test_reply_reads_pass_the_remaining_budget_to_the_http_timeout(monkeypatch):
     assert "wait=1" in path and timeout_s == 2
 
 
+@pytest.mark.parametrize("client", ["cli", "mcp"])
+def test_reply_reads_preserve_fractional_and_zero_wait_budgets(monkeypatch, client):
+    calls = []
+
+    def call(method, path, body=None, **options):
+        calls.append((path, options.get("timeout_s")))
+        return "[]"
+
+    _install_call(monkeypatch, client, call)
+    reader = cli._read if client == "cli" else mcp_server._read_messages
+    asyncio.run(reader("c", 0, 50, 0.75))
+    asyncio.run(reader("c", 0, 50, 0))
+
+    assert len(calls) == 2
+    fractional_params = urllib.parse.parse_qs(urllib.parse.urlsplit(calls[0][0]).query)
+    zero_params = urllib.parse.parse_qs(urllib.parse.urlsplit(calls[1][0]).query)
+    assert fractional_params["wait"] == ["0.75"] and calls[0][1] == 1.75
+    assert "wait" not in zero_params and calls[1][1] == 1
+
+
 @pytest.fixture()
 def fake_clock(monkeypatch):
     clock = [0.0]
@@ -407,9 +428,9 @@ def test_board_wait_is_bounded_when_the_board_stalls(monkeypatch):
         elapsed = time.monotonic() - started
     assert "error" in result
     # One read of at most remaining + 1 s, not the stalled responder's 3 s.
-    # Measured ~2.07 s; 2.4 keeps headroom for load while still failing if the
-    # bound regresses to ~2.5 s.
-    assert 1 <= elapsed < 2.4
+    # Measured ~2.07 s; 2.6 keeps headroom for load while still failing if the
+    # bound regresses to ~3 s.
+    assert 1 <= elapsed < 2.6
 
 
 def test_board_wait_keeps_a_reply_that_arrives_at_the_deadline(monkeypatch):

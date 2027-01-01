@@ -149,7 +149,7 @@ async def _read_messages(channel, since, limit, timeout_s):
     if channel:
         params["channel"] = channel
     # Ask the server to hold the read; it caps the wait itself (#16).
-    wait = max(0, min(int(timeout_s), LONGPOLL_CAP_S))
+    wait = max(0, min(timeout_s, LONGPOLL_CAP_S))
     if wait:
         params["wait"] = wait
     raw = await asyncio.to_thread(

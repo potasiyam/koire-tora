@@ -211,9 +211,9 @@ def _tool_request(args):
             return "PUT", "/api/cursors", payload
 
 
-def _longpoll_wait(timeout_s: float) -> int:
-    """Whole seconds to ask the server to wait, never above its cap."""
-    return max(0, min(int(timeout_s), LONGPOLL_CAP_S))
+def _longpoll_wait(timeout_s: float) -> float:
+    """Seconds to ask the server to wait, never above its cap."""
+    return max(0, min(timeout_s, LONGPOLL_CAP_S))
 
 
 async def _read(channel, since, limit, timeout_s):
