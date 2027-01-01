@@ -33,10 +33,13 @@ def http_timeout(wait_s: float, budget_s: float | None = None) -> float:
     server stalls, and a 25 s wait needs more than 30 s only if the cap moves.
     ``budget_s`` is what is left of a reply wait's deadline: the timeout is
     then also bounded by that budget plus REPLY_WAIT_ALLOWANCE_S, so one
-    stalled read cannot run the wait on for seconds past its deadline.
+    stalled read cannot run the wait on for seconds past its deadline. The
+    bound applies only to a read that actually long-polls (``wait_s > 0``);
+    with no server-side hold there is nothing to bound, so the plain 5 s
+    floor stays in force for a sub-second remaining budget.
     """
     timeout = min(30.0, max(5.0, wait_s + 5.0))
-    if budget_s is not None:
+    if budget_s is not None and wait_s > 0:
         timeout = min(timeout, max(1.0, min(wait_s, budget_s)) + REPLY_WAIT_ALLOWANCE_S)
     return timeout
 

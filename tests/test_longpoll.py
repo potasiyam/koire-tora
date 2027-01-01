@@ -273,6 +273,10 @@ def test_http_timeout_is_bounded_by_a_reply_budget():
                                      board_client.LONGPOLL_CAP_S) == 26
     # A budget never extends the timeout past the plain bound.
     assert board_client.http_timeout(300, 300) == 30
+    # A sub-second budget on a read that does not long-poll keeps the 5 s
+    # floor: with no server-side hold there is nothing to bound.
+    assert board_client.http_timeout(0, 0.5) == 5
+    assert board_client.http_timeout(0, 0.01) == 5
 
 
 def test_reply_reads_pass_the_remaining_budget_to_the_http_timeout(monkeypatch):
