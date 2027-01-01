@@ -23,21 +23,32 @@ by default, and `poll_messages` sleeps 1-8 s after an empty page.
 
 ## Decisions
 
-1. **A shared condition variable, not a per-client registry.** `create_app`
-   puts one `threading.Condition` on `app.state`. A waiting request re-reads
-   the database under that lock and waits on it; a writer notifies all waiters
-   after its commit. Nothing is stored per client, so a dropped connection
-   leaves nothing behind. With several server processes the condition is only
-   local, but the re-read after a timeout keeps every waiter correct - it just
-   wakes at its next re-check instead of immediately.
-2. **Re-read under the lock before waiting.** A post between the first read
-   and the wait would otherwise be missed until the timeout. Holding the lock
-   during the short SQLite read is cheap; the writer waits only for that read.
-3. **Cap at 25 s.** Under the default client timeout of 15 s that would be
-   too long, so clients raise their HTTP timeout above the wait; 25 s keeps a
-   wait under common 30 s tool limits and lets one round trip cover most
-   idle periods. The cap is `app.state.longpoll_max_s` so a test can lower it
-   instead of sleeping 25 s.
+1. **A shared condition variable and a version counter, not a per-client
+   registry.** `create_app` puts one `threading.Condition`, one integer
+   `message_version` and one `threading.BoundedSemaphore` on `app.state`.
+   Every committed post bumps the version and notifies all waiters under the
+   lock. A waiter reads the version, reads the database *without* the lock,
+   and waits only while the version is unchanged; after a wake it re-reads.
+   Nothing is stored per client, so a dropped connection leaves nothing
+   behind. With several server processes the condition is only local, but
+   the re-read after a timeout keeps every waiter correct - it just wakes at
+   its next re-check instead of immediately.
+2. **No database read while the condition lock is held.** The version is
+   read under the lock, the SQLite read happens outside it, and the wait
+   compares the version again under the lock. A post between the read and
+   the wait bumped the version, so the waiter does not sleep through it; a
+   post before the read is already in the read result. Holding the global
+   lock across a SQLite read would make every writer wait for every reader.
+3. **Cap at 25 s and bound the waiters.** Under the default client timeout
+   of 15 s a 25 s cap would be too long, so clients raise their HTTP timeout
+   above the wait; 25 s keeps a wait under common 30 s tool limits and lets
+   one round trip cover most idle periods. The cap is
+   `app.state.longpoll_max_s` so a test can lower it instead of sleeping
+   25 s. A synchronous route runs in the 40-thread anyio pool, so at most
+   `MAX_WAITERS` (8, `max_waiters` to `create_app`) requests may block at
+   once; a read that cannot take a slot without blocking returns the current
+   messages immediately. Without that bound, idle waiters would exhaust the
+   pool and stall every route that needs a thread, including `POST`.
 4. **Return `[]` on timeout.** It is the same shape as an immediate empty
    read, so callers and the CLI/MCP code need no new branch.
 5. **Blocking mode in `poll_messages`.** The read callable now waits on the
@@ -51,9 +62,10 @@ by default, and `poll_messages` sleeps 1-8 s after an empty page.
 
 ## Risks / Trade-offs
 
-- Each waiter holds a threadpool thread for up to 25 s → many idle waiters
-  can exhaust the 40-thread pool. The cap bounds each hold; a client that
-  needs more scales by repeating the call.
+- Each waiter holds a threadpool thread for up to 25 s → the waiter bound
+  keeps idle waiters from exhausting the 40-thread pool; the surplus gets an
+  immediate (possibly empty) answer and can retry. The cap bounds each hold;
+  a client that needs more scales by repeating the call.
 - A waiter wakes on any post in the board, not only its channel → it
   re-reads and waits again; correctness is unaffected.
 - The test client runs the route in a worker thread, so tests need real

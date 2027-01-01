@@ -114,7 +114,24 @@ def test_wait_does_not_busy_loop(board, monkeypatch):
     monkeypatch.setattr(db, "list_messages", counting)
     _, elapsed = timed_get(client, token, "/api/messages?wait=0.6")
     assert elapsed >= 0.5
-    assert 1 <= len(calls) <= 4  # initial read, lock re-check, one after the wait
+    assert 1 <= len(calls) <= 4  # initial read, lock-free re-check, one after the wait
+
+
+def test_no_database_read_happens_while_holding_the_wait_lock(board, monkeypatch):
+    """The global condition lock must never be held across a SQLite read."""
+    client, token = board
+    condition = client.app.state.message_condition
+    violations = []
+    original = db.list_messages
+
+    def checking(*args, **kwargs):
+        if condition._is_owned():
+            violations.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(db, "list_messages", checking)
+    timed_get(client, token, "/api/messages?wait=0.4")
+    assert violations == []
 
 
 def test_wait_is_capped_by_the_server(tmp_path):
@@ -124,12 +141,55 @@ def test_wait_is_capped_by_the_server(tmp_path):
     token = (data_dir / "token.txt").read_text(encoding="utf-8").strip()
     _, elapsed = timed_get(client, token, "/api/messages?wait=100")
     assert 0.25 <= elapsed < 3
+    # No upper bound on the parameter: a huge value is capped, not rejected.
+    response, elapsed = timed_get(client, token, "/api/messages?wait=1000000000")
+    assert response.status_code == 200 and elapsed < 3
 
 
 def test_wait_is_validated(board):
     client, token = board
     assert client.get("/api/messages?wait=-1", headers=auth(token)).status_code == 422
-    assert client.get("/api/messages?wait=301", headers=auth(token)).status_code == 422
+    assert client.get("/api/messages?wait=abc", headers=auth(token)).status_code == 422
+
+
+def test_waiters_are_bounded_so_the_board_stays_responsive(tmp_path):
+    """MAX_WAITERS+10 concurrent waiters: the surplus returns without blocking."""
+    data_dir = tmp_path / "data"
+    max_waiters = 4
+    app = create_app(data_dir, longpoll_max_s=5, max_waiters=max_waiters)
+    client = TestClient(app)
+    token = (data_dir / "token.txt").read_text(encoding="utf-8").strip()
+
+    outcomes = []
+    lock = threading.Lock()
+    start = threading.Barrier(max_waiters + 10 + 1)
+
+    def waiter():
+        start.wait()
+        started = time.monotonic()
+        response = client.get("/api/messages?wait=5", headers=auth(token))
+        with lock:
+            outcomes.append((response.status_code, time.monotonic() - started))
+
+    threads = [threading.Thread(target=waiter) for _ in range(max_waiters + 10)]
+    for thread in threads:
+        thread.start()
+    start.wait()
+    time.sleep(1.0)
+    with lock:
+        returned = len(outcomes)
+    # Without the bound all 14 would still be blocked here.
+    assert returned >= 10
+
+    started = time.monotonic()
+    post(client, token)
+    assert client.get("/healthz").status_code == 200
+    assert time.monotonic() - started < 1
+
+    for thread in threads:
+        thread.join(timeout=10)
+    assert len(outcomes) == max_waiters + 10
+    assert all(status == 200 for status, _ in outcomes)
 
 
 # --------------------------------------------------------------------------
@@ -188,3 +248,30 @@ def test_blocking_poll_does_not_back_off_after_a_long_read(monkeypatch):
         read, "c", "1", "B", {"ACK"}, 0, 2, recipient="parent", blocking=True,
     )) is None
     assert sleeps == []
+
+
+def test_longpoll_cap_constants_agree():
+    import app
+
+    assert app.MAX_LONGPOLL_S == board_client.LONGPOLL_CAP_S
+
+
+def test_http_timeout_outlasts_the_wait_within_bounds():
+    assert board_client.http_timeout(0) == 5
+    assert board_client.http_timeout(1) == 6
+    assert board_client.http_timeout(board_client.LONGPOLL_CAP_S) == 30
+    assert board_client.http_timeout(300) == 30
+
+
+def test_cli_board_read_caps_the_forwarded_wait(monkeypatch):
+    requests = []
+
+    def call(method, path, body=None, **options):
+        requests.append((path, options.get("timeout_s")))
+        return "[]"
+
+    monkeypatch.setattr(cli, "_call", call)
+    assert cli.main(["board_read", "--wait", "100"]) == 0
+    path, timeout_s = requests[0]
+    assert f"wait={board_client.LONGPOLL_CAP_S}" in path
+    assert timeout_s == board_client.http_timeout(board_client.LONGPOLL_CAP_S)

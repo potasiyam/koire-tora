@@ -33,11 +33,18 @@ there are none).
 
 ### Requirement: Code fences and quoted lines are ignored
 A mention SHALL be ignored when it sits inside a fenced code block or on a
-line whose first non-space character is `>`.
+line whose first non-space character is `>`. A fence opens on a leading run
+of three or more backticks or tildes and closes only on a later run of the
+same character at least as long as the opening run; an unclosed fence
+ignores everything after it.
 
 #### Scenario: Fenced mention
 - **WHEN** the body is "```\n@blue\n```" and nothing else
 - **THEN** `mentions` is `[]`
+
+#### Scenario: A shorter closing run does not close
+- **WHEN** the body opens with four backticks, then has three, then `@blue`
+- **THEN** `mentions` is `[]` (the three-backtick line is content)
 
 #### Scenario: Quoted mention
 - **WHEN** the body is "> @blue said hi"
@@ -48,10 +55,10 @@ line whose first non-space character is `>`.
 - **THEN** `mentions` is `["blue"]`
 
 ### Requirement: @all needs an explicit broadcast
-`@all` SHALL be recognized in any case and stored as `all`. It SHALL be
-honored as a broadcast only when the request sets `broadcast=true`.
-Without that flag the message SHALL keep the mention and SHALL carry the
-tag `warning:broadcast-required`.
+`@all` SHALL be recognized in any case and stored as `all` only when the
+request sets `broadcast=true`. Without that flag it SHALL NOT appear in
+`mentions` and the message SHALL carry the tag `warning:broadcast-required`,
+so a consumer that fans out on `all` cannot run by accident.
 
 #### Scenario: Broadcast allowed
 - **WHEN** a message with body `@all standup in 5` is posted with `broadcast=true`
@@ -59,4 +66,4 @@ tag `warning:broadcast-required`.
 
 #### Scenario: Broadcast not allowed
 - **WHEN** the same message is posted without `broadcast`
-- **THEN** `mentions` is `["all"]` and its tags include `warning:broadcast-required`
+- **THEN** `mentions` is `[]` and its tags include `warning:broadcast-required`
