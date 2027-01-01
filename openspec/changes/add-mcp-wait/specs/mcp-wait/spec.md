@@ -10,7 +10,9 @@ Lets agents without a shell wait for a reply in one tool call.
 The MCP server SHALL expose `board_wait` with `channel`, `ref`, `author`,
 `statuses`, `recipient`, `observe`, `since` and `timeout_s`. It SHALL return
 the first message after `since` from `author` that references `ref` and has one
-of `statuses`. `timeout_s` SHALL default to 60 and SHALL NOT exceed 300.
+of `statuses`. `timeout_s` SHALL default to 60 and SHALL NOT exceed 300. Each
+read SHALL be given at least 1 s to answer, so a call MAY end up to about 1 s
+after `timeout_s`.
 
 #### Scenario: Reply arrives during the wait
 - **WHEN** an agent waits for an ACK on message 17 and the named author posts it to that agent
@@ -19,6 +21,10 @@ of `statuses`. `timeout_s` SHALL default to 60 and SHALL NOT exceed 300.
 #### Scenario: Reply already exists
 - **WHEN** a matching reply with an ID greater than `since` is already on the board
 - **THEN** the call returns it without waiting for the timeout
+
+#### Scenario: Reply arrives just before the timeout
+- **WHEN** the reply arrives after the last scheduled check but before `timeout_s` ends
+- **THEN** a final check at the timeout finds it and the call returns it
 
 #### Scenario: No reply arrives
 - **WHEN** no matching reply arrives within `timeout_s`

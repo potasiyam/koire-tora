@@ -430,6 +430,61 @@ def test_wait_reply_respects_deadline_and_board_errors(monkeypatch):
     assert elapsed == 2.5
 
 
+@pytest.mark.parametrize(("timeout_s", "arrives"), [(3, 1.5), (3, 3), (30, 24)])
+def test_wait_reply_finds_a_reply_that_arrives_during_the_last_backoff(monkeypatch, timeout_s, arrives):
+    import board_client
+
+    elapsed = 0
+    calls = []
+    reply = {"id": 5, "author": "B", "status": "ACK", "refs": ["1"], "tags": ["to:parent"]}
+
+    async def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    async def read(channel, since, limit, read_timeout):
+        calls.append((channel, since, limit, read_timeout))
+        assert read_timeout > 0
+        return [reply] if elapsed >= arrives else []
+
+    monkeypatch.setattr(board_client.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(board_client.asyncio, "sleep", sleep)
+
+    assert asyncio.run(board_client.wait_reply(
+        read, "c", "1", "B", {"ACK"}, 0, timeout_s, recipient="parent")) == reply
+    # The final check lands exactly on the deadline: no sleep past it, no early return.
+    assert elapsed == timeout_s
+    # Nothing was consumed before the reply, so every read asks for the same page.
+    assert {(channel, since, limit) for channel, since, limit, _ in calls} == {("c", 0, 50)}
+    # The deadline check still gives the board its 1 s floor to answer.
+    assert calls[-1][3] == 1
+
+
+def test_wait_reply_advances_since_past_messages_it_does_not_match(monkeypatch):
+    import board_client
+
+    elapsed = 0
+    seen = []
+    other = {"id": 7, "author": "other", "status": "ACK", "refs": ["1"], "tags": ["to:someone"]}
+    reply = {"id": 8, "author": "B", "status": "ACK", "refs": ["1"], "tags": ["to:parent"]}
+
+    async def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    async def read(channel, since, limit, read_timeout):
+        seen.append(since)
+        return [other] if since == 0 else [reply]
+
+    monkeypatch.setattr(board_client.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(board_client.asyncio, "sleep", sleep)
+
+    assert asyncio.run(board_client.wait_reply(
+        read, "c", "1", "B", {"ACK"}, 0, 5, recipient="parent")) == reply
+    # The next read asks only for messages after the one already consumed.
+    assert seen == [0, 7]
+
+
 def test_direct_wait_skips_a_relay_and_wrong_recipient_then_accepts_the_ack():
     import board_client
 

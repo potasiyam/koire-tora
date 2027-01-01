@@ -89,9 +89,12 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float, *,
     deadline = time.monotonic() + timeout_s
     delay = 1
     limit = 50
-    while (remaining := deadline - time.monotonic()) > 0:
+    final = False
+    while not final:
+        remaining = deadline - time.monotonic()
+        final = remaining <= 0
         started = time.monotonic()
-        page = await read(channel, since, limit, remaining)
+        page = await read(channel, since, limit, max(1, remaining))
         if isinstance(page, dict) and "error" in page:
             yield page
             return

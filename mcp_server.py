@@ -221,9 +221,10 @@ def claim_list() -> str:
 def presence_set(agent: str, status: str, ttl_s: int = 120) -> str:
     """Announce what an agent is doing right now (shows in the web UI presence line).
 
-    Board activity renews it: posting a message or acquiring, renewing,
-    releasing or being refused a claim resets the expiry to this ttl_s.
-    Set ttl_s to cover your longest quiet step (a build, a sandbox run).
+    Board activity renews it: posting a message or acquiring, renewing or
+    being refused a claim resets the expiry to this ttl_s. A release does not.
+    Set ttl_s to cover your longest quiet step (a build, a sandbox run) and
+    any wait_s: reads do not renew it.
     """
     return _call("PUT", "/api/presence", {"agent": agent, "status": status, "ttl_s": ttl_s})
 
