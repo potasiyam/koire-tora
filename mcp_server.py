@@ -14,7 +14,7 @@ import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import REPLY_STATUSES, _call, wait_claim, wait_reply
+from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, wait_claim, wait_reply
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -138,7 +138,7 @@ async def board_wait(
         return json.dumps({"error": "timeout_s must be greater than 0 and at most 300"})
     result = await wait_reply(
         _read_messages, channel, ref, author, set(statuses), since, timeout_s,
-        recipient=recipient, observe=observe,
+        recipient=recipient, observe=observe, blocking=True,
     )
     return json.dumps(result if result is not None else {"error": "timeout"}, ensure_ascii=False)
 
@@ -147,9 +147,13 @@ async def _read_messages(channel, since, limit, timeout_s):
     params = {"since": since, "limit": limit}
     if channel:
         params["channel"] = channel
+    # Ask the server to hold the read; it caps the wait itself (#16).
+    wait = max(0, min(int(timeout_s), LONGPOLL_CAP_S))
+    if wait:
+        params["wait"] = wait
     raw = await asyncio.to_thread(
         _call, "GET", "/api/messages?" + urllib.parse.urlencode(params),
-        timeout_s=min(15, max(1, timeout_s)),
+        timeout_s=max(15, wait + 5),
     )
     return json.loads(raw)
 

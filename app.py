@@ -34,6 +34,9 @@ TAG_MAX_ITEMS = 20
 TAG_MAX_LEN = 500
 # Metrics label for requests that matched no route (their path is untrusted).
 UNMATCHED_ROUTE = "<unmatched>"
+# Longest a GET /api/messages?wait= request is held (#16). A client raises its
+# HTTP timeout above the wait; the cap keeps a waiter under common tool limits.
+MAX_LONGPOLL_S = 25.0
 
 
 def _utf8_renderable(value: Any) -> Any:
@@ -134,6 +137,13 @@ def _connect(request: Request):
     return db.connect(request.app.state.db_path)
 
 
+def _read_messages(
+    request: Request, channel: str | None, since: int, limit: int
+) -> list[dict[str, Any]]:
+    with closing(_connect(request)) as conn:
+        return db.list_messages(conn, channel=channel, since=since, limit=limit)
+
+
 def _percentile(samples: list[float], pct: float) -> float:
     if not samples:
         return 0.0
@@ -229,7 +239,11 @@ def log_claim_conflict(data_dir: Path, agent: str, claim: str | None, holder: st
 # app factory
 # --------------------------------------------------------------------------
 
-def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.0) -> FastAPI:
+def create_app(
+    data_dir: str | Path | None = None,
+    metrics_window_s: float = 60.0,
+    longpoll_max_s: float = MAX_LONGPOLL_S,
+) -> FastAPI:
     if data_dir is None:
         data_dir = (os.environ.get("KOIRE_TORA_DATA_DIR")
                     or os.environ.get("MSGBOARD_DATA_DIR") or BASE_DIR / "data")
@@ -244,6 +258,12 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
     app.state.db_path = db_path
     app.state.token = token
     app.state.metrics = RequestMetrics(data_dir / "metrics.log", window_s=metrics_window_s)
+    # Long-poll support (#16): a waiter blocks on this shared condition and a
+    # post notifies it. Nothing is stored per client, so a dropped connection
+    # leaves no state behind. longpoll_max_s is configurable so tests can
+    # prove the cap without sleeping for it.
+    app.state.longpoll_max_s = float(longpoll_max_s)
+    app.state.message_condition = threading.Condition()
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -284,9 +304,23 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
         channel: str | None = Query(default=None, max_length=100),
         since: int = Query(default=0, ge=0),
         limit: int = Query(default=100, ge=1, le=1000),
+        wait: float = Query(default=0, ge=0, le=300),
     ) -> list[dict[str, Any]]:
-        with closing(_connect(request)) as conn:
-            return db.list_messages(conn, channel=channel, since=since, limit=limit)
+        messages = _read_messages(request, channel, since, limit)
+        deadline = time.monotonic() + min(wait, request.app.state.longpoll_max_s)
+        condition = request.app.state.message_condition
+        while not messages:
+            if deadline - time.monotonic() <= 0:
+                break
+            with condition:
+                # Re-read under the lock: a post between the read above and
+                # this wait must not be missed until the timeout.
+                messages = _read_messages(request, channel, since, limit)
+                if not messages:
+                    condition.wait(timeout=max(0.0, deadline - time.monotonic()))
+            if not messages:
+                messages = _read_messages(request, channel, since, limit)
+        return messages
 
     @api.get("/history")
     def get_history(
@@ -328,6 +362,10 @@ def create_app(data_dir: str | Path | None = None, metrics_window_s: float = 60.
             )
         if not created:
             response.status_code = 200  # idempotent replay of (author, client_ref)
+        else:
+            # Wake long-poll waiters only after the message is committed.
+            with request.app.state.message_condition:
+                request.app.state.message_condition.notify_all()
         return message
 
     # ---- events ---------------------------------------------------------
