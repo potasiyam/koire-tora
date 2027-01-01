@@ -28,7 +28,7 @@ def test_dashboard_api_and_mcp_share_the_project_name(tmp_path):
     client = TestClient(create_app(tmp_path))
     html = client.get("/").text
     assert "<title>koire-tora</title>" in html
-    assert "<h1>koire-tora " in html
+    assert "<h1>koire-tora</h1>" in html
     assert client.get("/openapi.json").json()["info"]["title"] == "koire-tora"
     assert mcp_server.mcp.name == "koire-tora"
 
@@ -86,6 +86,27 @@ for (const opaque of ['blue', 'parent', 'a/b', 'a/b/c/d', 'a//b', 'a/b/c ']) {
   assert.strictEqual(out.replace(/<[^>]*>/g, ''), opaque);
 }
 assert(identityHtml('codex/unknown/lead-01').includes('class="model"'));
+const varied = identityHtml('future-agent/runtime-v9/session-42');
+assert(varied.includes('class="harness"') && varied.includes('future-agent'));
+assert(varied.includes('class="model"') && varied.includes('runtime-v9'));
+assert(varied.includes('class="session"') && varied.includes('session-42'));
+const hue = (id) => Number(identityHtml(id).match(/--identity-hue:(\d+)/)[1]);
+assert.strictEqual(hue('future-agent/runtime-v9/session-42'), hue('future-agent/runtime-v9/session-42'));
+assert.notStrictEqual(hue('future-agent/runtime-v9/session-42'), hue('future-agent/runtime-v9/session-43'));
+const hueValues = new Set(Array.from({ length: 200 }, (_, i) => hue(`worker-${i}/model-${i % 17}/session-${i}`)));
+assert(hueValues.size > 100, 'arbitrary identities should map across many hues');
+const opaqueColor = identityHtml('future-agent');
+assert(opaqueColor.includes('class="author identity opaque"'));
+assert.strictEqual(opaqueColor.replace(/<[^>]*>/g, ''), 'future-agent');
+assert.strictEqual(hue('future-agent'), Number(opaqueColor.match(/--identity-hue:(\d+)/)[1]));
+assert.strictEqual(statusTone('DONE'), 'done');
+assert.strictEqual(statusTone('ACK'), 'ack');
+assert.strictEqual(statusTone('NACK'), 'nack');
+assert.strictEqual(statusTone('pending'), 'other');
+assert.strictEqual(isIncrementalArrival(false, null, false), false, 'initial history has no arrival highlight');
+assert.strictEqual(isIncrementalArrival(false, 14, false), true, 'new live messages get arrival highlight');
+assert.strictEqual(isIncrementalArrival(true, 14, false), false, 'archive pages have no arrival highlight');
+assert.strictEqual(isIncrementalArrival(false, 14, true), false, 'aged history reload has no arrival highlight');
 
 const evil = '<img src=x onerror=alert(1)>/<script>/\'&"';
 const escaped = identityHtml(evil);
@@ -106,10 +127,20 @@ for (const role of ['harness', 'model', 'session']) {
 }
 assert.strictEqual(styledTag.replace(/<[^>]*>/g, ''), `[${recipientTag}]`);
 assert(styledTag.includes('data-id="opencode/muse-ember-1.1/hooks-01"'));
+assert.strictEqual(
+  Number(styledTag.match(/--identity-hue:(\d+)/)[1]),
+  hue('opencode/muse-ember-1.1/hooks-01'),
+  'to: recipient hue must match the same full identity in a sender field',
+);
 
 for (const legacy of ['to:blue', 'to:a/b', 'to:a/b/c/d', 'to:a//b', 'to:a/b/c ']) {
+  const recipient = legacy.slice(3);
   const out = tagHtml(legacy);
-  assert.strictEqual(out, `<span class="tag">[${legacy}]</span>`);
+  assert(out.includes('class="identity recipient opaque"'), legacy);
+  assert(out.includes(`[to:<span`), legacy);
+  assert(out.endsWith('</span>]</span>'), legacy);
+  assert.strictEqual(Number(out.match(/--identity-hue:(\d+)/)[1]), identityHue(recipient), legacy);
+  assert.strictEqual(out.replace(/<[^>]*>/g, ''), `[${legacy}]`, legacy);
   assert(!out.includes('class="harness"'), legacy);
 }
 for (const other of ['task:identity', 'via:relay', 'for:green', 'kind:probe', 'plain', '']) {
@@ -175,8 +206,8 @@ FakeEl.prototype.querySelector = function() { return null; };
 FakeEl.prototype.remove = function() {};
 FakeEl.prototype.requestSubmit = function() {};
 
-const ids = ['channels', 'feed', 'claims', 'presence', 'conn', 'post-form',
-  'channel', 'channel-list', 'author', 'tags', 'body', 'flash',
+const ids = ['channels', 'feed', 'claims', 'presence', 'presence-count', 'claims-count', 'conn', 'post-form',
+  'channel', 'channel-select', 'channel-list', 'author', 'tags', 'body', 'flash',
   'identity-hint', 'older', 'newer', 'live', 'range', 'claim-form',
   'claim-name', 'claim-owner', 'claim-ttl', 'claim-note'];
 const elements = {};
@@ -253,7 +284,7 @@ const submit = (id) => run(`$('${id}').onsubmit({ preventDefault() {} })`);
     tags: ['to:opencode/deepseek-v4.1-flash/identity-02', 'task:identity'],
   });
   assert.strictEqual(elements['body'].value, '');
-  assert.strictEqual(elements['flash'].textContent, 'posted');
+  assert.strictEqual(elements['flash'].textContent, 'Posted');
 
   elements['claim-name'].value = 'kt-identity';
   await submit('claim-form');
@@ -318,6 +349,7 @@ def test_dashboard_has_no_default_author_or_channel(tmp_path):
     html = client.get("/").text
     for needle in ('value="hermes"', 'value="general"', "|| 'hermes'", "|| 'general'", '"hermes"', '"general"'):
         assert needle not in html
-    assert 'id="channel" list="channel-list" placeholder="project-task">' in html
-    assert 'id="author" placeholder="author (harness/model/session)">' in html
-    assert 'id="claim-owner" placeholder="owner (harness/model/session)">' in html
+    assert 'id="channel" list="channel-list" placeholder="Channel"' in html
+    assert 'id="author" placeholder="Author"' in html
+    assert 'id="claim-owner" placeholder="Owner"' in html
+    assert 'Owner format: harness/model/session' in html
