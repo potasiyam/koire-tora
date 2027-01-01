@@ -273,10 +273,11 @@ def test_http_timeout_is_bounded_by_a_reply_budget():
                                      board_client.LONGPOLL_CAP_S) == 26
     # A budget never extends the timeout past the plain bound.
     assert board_client.http_timeout(300, 300) == 30
-    # A sub-second budget on a read that does not long-poll keeps the 5 s
-    # floor: with no server-side hold there is nothing to bound.
-    assert board_client.http_timeout(0, 0.5) == 5
-    assert board_client.http_timeout(0, 0.01) == 5
+    # The final read of a wait has no budget left: exactly the allowance,
+    # not the 5 s standalone floor. A sub-second budget keeps its fraction.
+    assert board_client.http_timeout(0, 0) == 1
+    assert board_client.http_timeout(0, 0.5) == 1.5
+    assert board_client.http_timeout(0, 0.01) == pytest.approx(1.01)
 
 
 def test_reply_reads_pass_the_remaining_budget_to_the_http_timeout(monkeypatch):
@@ -298,6 +299,75 @@ def test_reply_reads_pass_the_remaining_budget_to_the_http_timeout(monkeypatch):
     assert len(calls) == 1
     path, timeout_s = calls[0]
     assert "wait=1" in path and timeout_s == 2
+
+
+@pytest.fixture()
+def fake_clock(monkeypatch):
+    clock = [0.0]
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(board_client.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(board_client.asyncio, "sleep", sleep)
+    return clock
+
+
+def _install_call(monkeypatch, client, call):
+    monkeypatch.setattr(cli if client == "cli" else mcp_server, "_call", call)
+
+
+def _run_wait(client):
+    """One one-second reply wait through the CLI's or the MCP server's reader."""
+    if client == "cli":
+        return asyncio.run(board_client.wait_reply(
+            cli._read, "c", "1", "peer", {"ACK"}, 0, 1, recipient="parent", blocking=True))
+    result = json.loads(asyncio.run(mcp_server.board_wait(
+        "c", "1", "peer", ["ACK"], recipient="parent", timeout_s=1)))
+    return None if result == {"error": "timeout"} else result
+
+
+@pytest.mark.parametrize("client", ["cli", "mcp"])
+def test_two_read_wait_bounds_the_final_read(monkeypatch, fake_clock, client):
+    """#32: an instant empty first page, then a stalled read.
+
+    The final read must not ask the server to hold again, and its socket
+    budget must fit the allowance, so the wait ends a second past the
+    deadline instead of several.
+    """
+    calls = []
+
+    def call(method, path, body=None, **options):
+        calls.append((path, options.get("timeout_s")))
+        if len(calls) > 1:
+            fake_clock[0] += options.get("timeout_s") or 0  # the stalled read uses its whole budget
+        return "[]"
+
+    _install_call(monkeypatch, client, call)
+    assert _run_wait(client) is None
+    assert len(calls) == 2
+    first_path, first_timeout = calls[0]
+    final_path, final_timeout = calls[1]
+    assert "wait=1" in first_path and first_timeout == 2
+    assert "wait=" not in final_path
+    assert final_timeout <= board_client.REPLY_WAIT_ALLOWANCE_S
+    assert fake_clock[0] <= 1 + board_client.REPLY_WAIT_ALLOWANCE_S
+
+
+@pytest.mark.parametrize("client", ["cli", "mcp"])
+def test_two_read_wait_keeps_a_reply_from_the_final_read(monkeypatch, fake_clock, client):
+    """#32: dropping the final immediate read would lose this reply."""
+    row = {"id": 5, "author": "peer", "status": "ACK", "refs": ["1"],
+           "tags": ["to:parent"], "body": "ok"}
+    calls = []
+
+    def call(method, path, body=None, **options):
+        calls.append(path)
+        return "[]" if len(calls) == 1 else json.dumps([row])
+
+    _install_call(monkeypatch, client, call)
+    assert _run_wait(client) == row
+    assert len(calls) == 2
 
 
 @contextlib.contextmanager

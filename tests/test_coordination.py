@@ -444,7 +444,7 @@ def test_wait_reply_finds_a_reply_that_arrives_during_the_last_backoff(monkeypat
 
     async def read(channel, since, limit, read_timeout):
         calls.append((channel, since, limit, read_timeout))
-        assert read_timeout > 0
+        assert read_timeout >= 0
         return [reply] if elapsed >= arrives else []
 
     monkeypatch.setattr(board_client.time, "monotonic", lambda: elapsed)
@@ -456,8 +456,9 @@ def test_wait_reply_finds_a_reply_that_arrives_during_the_last_backoff(monkeypat
     assert elapsed == timeout_s
     # Nothing was consumed before the reply, so every read asks for the same page.
     assert {(channel, since, limit) for channel, since, limit, _ in calls} == {("c", 0, 50)}
-    # The deadline check still gives the board its 1 s floor to answer.
-    assert calls[-1][3] == 1
+    # The deadline read is immediate: no budget left, so it asks for no server
+    # hold and the HTTP helper gives it the 1 s allowance instead (#32).
+    assert calls[-1][3] == 0
 
 
 def test_wait_reply_advances_since_past_messages_it_does_not_match(monkeypatch):

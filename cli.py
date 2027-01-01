@@ -300,7 +300,7 @@ def _probe_reply(row, probe, relay):
 async def _check_probes(args, probes, participants):
     async def read(channel, since, limit, timeout_s):
         page = _diagnostic_request("GET", _messages_path(channel, since, limit),
-                                   timeout_s=min(5, timeout_s))
+                                   timeout_s=min(5, max(1, timeout_s)))
         return page if isinstance(page, list) else {"error": "board_read_failed"}
 
     since = min(probe["id"] for probe in probes.values())

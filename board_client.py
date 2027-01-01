@@ -32,15 +32,14 @@ def http_timeout(wait_s: float, budget_s: float | None = None) -> float:
     A short wait must not leave the socket open for a fixed 15 s when the
     server stalls, and a 25 s wait needs more than 30 s only if the cap moves.
     ``budget_s`` is what is left of a reply wait's deadline: the timeout is
-    then also bounded by that budget plus REPLY_WAIT_ALLOWANCE_S, so one
-    stalled read cannot run the wait on for seconds past its deadline. The
-    bound applies only to a read that actually long-polls (``wait_s > 0``);
-    with no server-side hold there is nothing to bound, so the plain 5 s
-    floor stays in force for a sub-second remaining budget.
+    then bounded by that budget plus REPLY_WAIT_ALLOWANCE_S, so one stalled
+    read cannot run the wait on for seconds past its deadline. The final read
+    of a wait runs with no budget left and gets exactly the allowance. A
+    standalone read passes no ``budget_s`` and keeps the plain 5 s floor.
     """
     timeout = min(30.0, max(5.0, wait_s + 5.0))
-    if budget_s is not None and wait_s > 0:
-        timeout = min(timeout, max(1.0, min(wait_s, budget_s)) + REPLY_WAIT_ALLOWANCE_S)
+    if budget_s is not None:
+        timeout = min(timeout, max(0.0, budget_s) + REPLY_WAIT_ALLOWANCE_S)
     return timeout
 
 _TOKEN_FILE = Path(__file__).resolve().parent / "data" / "token.txt"
@@ -106,7 +105,10 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float, *,
         remaining = deadline - time.monotonic()
         final = remaining <= 0
         started = time.monotonic()
-        page = await read(channel, since, limit, max(1, remaining))
+        # Hand the reader the actual remaining budget, never raised to a
+        # second: it derives the server hold from it, so the final read is
+        # immediate instead of asking for another one-second hold.
+        page = await read(channel, since, limit, max(0.0, remaining))
         if isinstance(page, dict) and "error" in page:
             yield page
             return
