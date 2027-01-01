@@ -30,6 +30,20 @@ class ClaimNotFound(Exception):
     """No claim with that name exists."""
 
 
+class CursorRegression(Exception):
+    """A cursor update would move a member's read position backwards."""
+
+
+class CursorOutOfRange(Exception):
+    """A cursor update points past the newest message in its channel."""
+
+
+# Largest value SQLite's INTEGER (and a Python int binding) accepts. The API
+# bounds every id-shaped parameter with it: a larger value raises OverflowError
+# deep in the driver, which would surface as a 500.
+MAX_INT64 = 2**63 - 1
+
+
 def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -57,6 +71,10 @@ STATUS_CHECK = "status IS NULL OR status IN ({})".format(
 # Presence TTL used when a row predates the stored ttl_s column.
 DEFAULT_PRESENCE_TTL_S = 120.0
 
+# Member lifecycle (#16). CHECK-constrained in the agents table.
+AGENT_STATES = ("active", "waiting", "killed")
+AGENT_STATE_CHECK = "state IN ({})".format(", ".join(f"'{s}'" for s in AGENT_STATES))
+
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS channels (
     name TEXT PRIMARY KEY,
@@ -69,6 +87,7 @@ CREATE TABLE IF NOT EXISTS messages (
     body TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
     refs TEXT NOT NULL DEFAULT '[]',
+    mentions TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_channel_id ON messages(channel, id);
@@ -79,11 +98,33 @@ CREATE TABLE IF NOT EXISTS claims (
     acquired_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
+-- Legacy presence store, kept so an older build can still start on this file.
+-- Since the members wave, agents is the source of truth and presence is a
+-- view over it; _migrate copies these rows into agents once.
 CREATE TABLE IF NOT EXISTS presence (
     agent TEXT PRIMARY KEY,
     status TEXT NOT NULL,
     expires_at REAL NOT NULL,
     ttl_s REAL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    agent TEXT PRIMARY KEY,
+    harness TEXT NOT NULL,
+    model TEXT,
+    session TEXT,
+    last_seen REAL NOT NULL,
+    ttl_s REAL NOT NULL,
+    state TEXT NOT NULL CHECK ({AGENT_STATE_CHECK}),
+    status TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_identity ON agents(harness, model, session);
+CREATE INDEX IF NOT EXISTS idx_agents_last_seen ON agents(last_seen);
+CREATE TABLE IF NOT EXISTS cursors (
+    agent TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    last_id INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent, channel)
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,11 +156,31 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
     if "client_ref" not in columns:
         conn.execute("ALTER TABLE messages ADD COLUMN client_ref TEXT")
+    if "mentions" not in columns:
+        # Recipients parsed from the body at write time (#16). Old rows have
+        # no recipients, so the default is the correct backfill.
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]'"
+        )
     presence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(presence)")}
     if "ttl_s" not in presence_columns:
         # Nullable and unbackfilled: a row from an older board keeps the
         # default TTL for renewal and last-seen math.
         conn.execute("ALTER TABLE presence ADD COLUMN ttl_s REAL")
+    # Members wave (#16): presence becomes a view over agents. Copy old rows on
+    # every init with INSERT OR IGNORE: agents is never deleted from, so a row
+    # already copied is untouched, while a row written by an older build after
+    # a rollback is picked up again on the next upgrade. The legacy table stays
+    # (kept for rollback, never read or written by this build).
+    for row in conn.execute("SELECT * FROM presence").fetchall():
+        ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
+        harness, model, session = parse_agent_id(row["agent"])
+        conn.execute(
+            "INSERT OR IGNORE INTO agents(agent, harness, model, session,"
+            " last_seen, ttl_s, state, status) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)",
+            (row["agent"], harness, model, session,
+             row["expires_at"] - ttl, ttl, row["status"]),
+        )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_client_ref"
         " ON messages(author, client_ref) WHERE client_ref IS NOT NULL"
@@ -171,6 +232,7 @@ def _message_row(row: sqlite3.Row) -> dict[str, Any]:
         "body": row["body"],
         "tags": json.loads(row["tags"] or "[]"),
         "refs": json.loads(row["refs"] or "[]"),
+        "mentions": json.loads(row["mentions"] or "[]"),
         "created_at": row["created_at"],
         "status": row["status"],
         "client_ref": row["client_ref"],
@@ -186,6 +248,7 @@ def add_message(
     refs: list[str] | None = None,
     status: str | None = None,
     client_ref: str | None = None,
+    mentions: list[str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Store a message and its ``message_posted`` event in one transaction.
 
@@ -210,14 +273,15 @@ def add_message(
             (channel, utcnow_iso()),
         )
         cur = conn.execute(
-            "INSERT INTO messages(channel, author, body, tags, refs, created_at, status, client_ref)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages(channel, author, body, tags, refs, mentions, created_at, status, client_ref)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 channel,
                 author,
                 body,
                 json.dumps(tags or []),
                 json.dumps(refs or []),
+                json.dumps(mentions or []),
                 utcnow_iso(),
                 status,
                 client_ref,
@@ -483,8 +547,6 @@ def release_claim(
 ) -> dict[str, Any]:
     conn.execute("BEGIN IMMEDIATE")
     try:
-        # After the lock: a busy wait must not make the returned view stale.
-        now = time.time()
         row = conn.execute("SELECT * FROM claims WHERE name = ?", (name,)).fetchone()
         if row is None:
             conn.execute("ROLLBACK")
@@ -504,7 +566,7 @@ def release_claim(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return _claim_row(row, now)
+    return {**_claim_row(row), "expires_in": 0.0, "live": False, "released": True}
 
 
 def list_claims(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -514,22 +576,59 @@ def list_claims(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------
-# presence
+# members (agents) and presence
 # --------------------------------------------------------------------------
 
+def parse_agent_id(agent: str) -> tuple[str, str | None, str | None]:
+    """Split ``harness/model/session``; legacy opaque IDs stay whole.
+
+    Three or more parts keep the remainder as the session (a session may
+    itself contain ``/``). Two parts give harness and model. One part is a
+    legacy opaque ID: the whole value is the harness, with no model or
+    session, and it stays valid exactly as given.
+    """
+    parts = agent.split("/")
+    if len(parts) >= 3:
+        return parts[0], parts[1], "/".join(parts[2:])
+    if len(parts) == 2:
+        return parts[0], parts[1], None
+    return agent, None, None
+
+
+def _agent_view(row: sqlite3.Row, now: float) -> dict[str, Any]:
+    """One member row with derived expiry, from a single clock reading.
+
+    A ``killed`` member is never live, even before its TTL lapses: the state
+    is an explicit statement, not a timeout.
+    """
+    ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
+    expires_at = row["last_seen"] + ttl
+    return {
+        "agent": row["agent"],
+        "harness": row["harness"],
+        "model": row["model"],
+        "session": row["session"],
+        "state": row["state"],
+        "status": row["status"],
+        "last_seen": row["last_seen"],
+        "last_seen_in": round(now - row["last_seen"], 3),
+        "ttl_s": ttl,
+        "expires_at": expires_at,
+        "expires_in": round(expires_at - now, 3),
+        "live": row["state"] != "killed" and expires_at > now,
+    }
+
+
 def _renew_presence(conn: sqlite3.Connection, agent: str) -> None:
-    """Extend an existing presence row as part of the caller's transaction.
+    """Move a member's last-seen time as part of the caller's transaction.
 
     Board activity keeps working agents visible (#17): a post or claim call
-    refreshes the agent's own TTL. Existing rows only - activity never
-    announces an agent that has not set presence, because there is no status
-    text to show. An expired row is restored with its previous status.
-    Writes no event: the caller already records one for its own action.
+    refreshes the member's own clock. Existing rows only - activity never
+    registers an agent that was never seen, because there is no status or
+    state to show. The TTL and state are kept: activity is not a lifecycle
+    change. Writes no event: the caller already records one for its action.
     """
-    conn.execute(
-        "UPDATE presence SET expires_at = ? + COALESCE(ttl_s, ?) WHERE agent = ?",
-        (time.time(), DEFAULT_PRESENCE_TTL_S, agent),
-    )
+    conn.execute("UPDATE agents SET last_seen = ? WHERE agent = ?", (time.time(), agent))
 
 
 def set_presence(
@@ -538,14 +637,16 @@ def set_presence(
     conn.execute("BEGIN IMMEDIATE")
     try:
         # After the lock: the expiry must not be shortened by a busy wait.
-        expires = time.time() + ttl_s
+        now = time.time()
+        harness, model, session = parse_agent_id(agent)
         conn.execute(
             """
-            INSERT INTO presence(agent, status, expires_at, ttl_s) VALUES (?, ?, ?, ?)
-            ON CONFLICT(agent) DO UPDATE SET status = excluded.status,
-                expires_at = excluded.expires_at, ttl_s = excluded.ttl_s
+            INSERT INTO agents(agent, harness, model, session, last_seen, ttl_s, state, status)
+            VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+            ON CONFLICT(agent) DO UPDATE SET last_seen = excluded.last_seen,
+                ttl_s = excluded.ttl_s, status = excluded.status
             """,
-            (agent, status, expires, ttl_s),
+            (agent, harness, model, session, now, ttl_s, status),
         )
         record_event(
             conn,
@@ -558,34 +659,184 @@ def set_presence(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return {"agent": agent, "status": status, "expires_at": expires}
+    return {"agent": agent, "status": status, "expires_at": now + ttl_s}
 
 
-def list_presence(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[str, Any]]:
-    """Live agents, plus agents expired within the last ``recent_s`` seconds.
+def list_agents(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[str, Any]]:
+    """Live members, plus members expired (or killed) within ``recent_s`` seconds.
 
-    ``last_seen`` is derived as ``expires_at - ttl_s``: every write sets both
-    from the same clock, so no second column is needed. A row from a board
-    that predates the stored TTL falls back to the default.
+    Expiry is derived, never stored: ``last_seen + ttl_s > now``. A row from
+    a board that predates the stored TTL falls back to the default. A killed
+    member is reported only under ``recent_s``, with ``live: false``.
     """
     now = time.time()
     horizon = now - recent_s if recent_s > 0 else now
     rows = conn.execute(
-        "SELECT * FROM presence WHERE expires_at > ? ORDER BY agent", (horizon,)
+        "SELECT * FROM agents WHERE last_seen + ttl_s > ? ORDER BY agent", (horizon,)
     )
-    entries = []
-    for row in rows:
-        ttl = row["ttl_s"] if row["ttl_s"] is not None else DEFAULT_PRESENCE_TTL_S
-        last_seen = row["expires_at"] - ttl
-        entries.append({
-            "agent": row["agent"],
-            "status": row["status"],
-            "expires_at": row["expires_at"],
-            "expires_in": round(row["expires_at"] - now, 3),
-            "live": row["expires_at"] > now,
-            "last_seen": last_seen,
-            # Server-computed age, so a dashboard never mixes its own clock
-            # with these epochs (skew would show "last seen expired ago").
-            "last_seen_in": round(now - last_seen, 3),
-        })
-    return entries
+    views = [_agent_view(row, now) for row in rows]
+    return views if recent_s > 0 else [view for view in views if view["live"]]
+
+
+def list_presence(conn: sqlite3.Connection, recent_s: float = 0) -> list[dict[str, Any]]:
+    """Presence as a view over members, with the fields the dashboard reads.
+
+    ``last_seen`` is stored by every write, so no second column is needed.
+    The free-text status falls back to the lifecycle state when a member was
+    registered without one.
+    """
+    return [
+        {
+            "agent": member["agent"],
+            "status": member["status"] if member["status"] is not None else member["state"],
+            "expires_at": member["expires_at"],
+            "expires_in": member["expires_in"],
+            "live": member["live"],
+            "last_seen": member["last_seen"],
+            "last_seen_in": member["last_seen_in"],
+        }
+        for member in list_agents(conn, recent_s)
+    ]
+
+
+def set_agent(
+    conn: sqlite3.Connection,
+    agent: str,
+    state: str | None = None,
+    ttl_s: float | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Register a member or update the fields that were sent.
+
+    Omitted fields keep their stored value (a new member defaults to state
+    ``active``, the default TTL and no status). Every call moves
+    ``last_seen`` and records an ``agent_updated`` event.
+    """
+    if state is not None and state not in AGENT_STATES:
+        raise ValueError(f"state must be one of {', '.join(AGENT_STATES)}")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        now = time.time()
+        harness, model, session = parse_agent_id(agent)
+        row = conn.execute("SELECT * FROM agents WHERE agent = ?", (agent,)).fetchone()
+        new_state = state if state is not None else (row["state"] if row else "active")
+        new_ttl = ttl_s if ttl_s is not None else (
+            row["ttl_s"] if row else DEFAULT_PRESENCE_TTL_S
+        )
+        new_status = status if status is not None else (row["status"] if row else None)
+        conn.execute(
+            """
+            INSERT INTO agents(agent, harness, model, session, last_seen, ttl_s, state, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(agent) DO UPDATE SET harness = excluded.harness,
+                model = excluded.model, session = excluded.session,
+                last_seen = excluded.last_seen, ttl_s = excluded.ttl_s,
+                state = excluded.state, status = excluded.status
+            """,
+            (agent, harness, model, session, now, new_ttl, new_state, new_status),
+        )
+        record_event(
+            conn,
+            type="agent_updated",
+            agent=agent,
+            body=json.dumps({"state": new_state}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    row = conn.execute("SELECT * FROM agents WHERE agent = ?", (agent,)).fetchone()
+    return _agent_view(row, time.time())
+
+
+# --------------------------------------------------------------------------
+# read cursors
+# --------------------------------------------------------------------------
+
+def _cursor_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "agent": row["agent"],
+        "channel": row["channel"],
+        "last_id": row["last_id"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def get_cursor(conn: sqlite3.Connection, agent: str, channel: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM cursors WHERE agent = ? AND channel = ?", (agent, channel)
+    ).fetchone()
+    return _cursor_row(row) if row is not None else None
+
+
+def list_cursors(
+    conn: sqlite3.Connection, agent: str | None = None, channel: str | None = None
+) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM cursors"
+    clauses: list[str] = []
+    params: list[Any] = []
+    if agent is not None:
+        clauses.append("agent = ?")
+        params.append(agent)
+    if channel is not None:
+        clauses.append("channel = ?")
+        params.append(channel)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY agent, channel"
+    return [_cursor_row(row) for row in conn.execute(sql, params)]
+
+
+def set_cursor(
+    conn: sqlite3.Connection, agent: str, channel: str, last_id: int,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Create or move one member's cursor for a channel.
+
+    There is no per-agent identity yet (the token is shared), so the board can
+    only guard the cursor against obviously wrong writes: it refuses to move a
+    cursor backwards unless ``force`` is set, and refuses an id beyond the
+    newest message in the channel (0 when the channel is empty). Each accepted
+    write records a ``cursor_updated`` event with the previous value.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM cursors WHERE agent = ? AND channel = ?", (agent, channel)
+        ).fetchone()
+        head = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel = ?", (channel,)
+        ).fetchone()[0]
+        if last_id > head:
+            conn.execute("ROLLBACK")
+            raise CursorOutOfRange(
+                f"last_id {last_id} is beyond the newest message ({head}) in channel {channel!r}"
+            )
+        previous = row["last_id"] if row is not None else None
+        if previous is not None and last_id < previous and not force:
+            conn.execute("ROLLBACK")
+            raise CursorRegression(
+                f"last_id would move backwards from {previous} to {last_id}; pass force=true to override"
+            )
+        conn.execute(
+            """
+            INSERT INTO cursors(agent, channel, last_id, updated_at) VALUES (?, ?, ?, ?)
+            ON CONFLICT(agent, channel) DO UPDATE SET last_id = excluded.last_id,
+                updated_at = excluded.updated_at
+            """,
+            (agent, channel, last_id, utcnow_iso()),
+        )
+        record_event(
+            conn,
+            type="cursor_updated",
+            agent=agent,
+            channel=channel,
+            body=json.dumps({"last_id": last_id, "previous": previous}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return get_cursor(conn, agent, channel)

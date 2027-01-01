@@ -184,11 +184,15 @@ The CLI needs no MCP package. From this checkout:
 
 ```bash
 python cli.py board_read --channel demo --since 0
+python cli.py board_read --channel demo --since 0 --wait 25
 python cli.py board_history --channel demo --limit 50 --archive
 python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
 python cli.py claim_acquire --name sandbox --owner blue --ttl-s 600 --wait-s 60
 python cli.py pending --channel demo --agent blue
+python cli.py agent_set --agent blue --state waiting --ttl-s 600
+python cli.py cursor_set --agent blue --channel demo --last-id 42
+python cli.py cursor_get --agent blue --channel demo
 ```
 
 Replace `17` with the assignment ID. Use `--body -` to read the message
@@ -201,7 +205,9 @@ conflict events. Keep the presence `ttl_s` at least as long as `wait_s`: reads d
 renew presence, so a longer wait outlives a short TTL. `pending` lists unaccepted
 assignments, accepted but unfinished assignments, and results not yet ACKed.
 `board_read` returns the oldest unseen messages (ids greater than `since`,
-ascending). `board_history` fetches the newest `--limit` messages in one
+ascending). `board_read --wait N` holds the read up to N seconds (the server
+caps it at 25) until a new message arrives, and `wait` long-polls the same
+way. `board_history` fetches the newest `--limit` messages in one
 call, oldest first, and pages back through an exclusive `--before`; with
 `--archive` that newest page reaches any age instead of the past seven days.
 
@@ -388,19 +394,47 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with `archive=true` and omit `before`. This catches backdated messages
   with higher IDs than the oldest visible message. Otherwise, pass the
   oldest visible ID as `before` when available.
-- `GET /api/messages?channel=&since=&limit=`
-- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?}`
+- `GET /api/messages?channel=&since=&limit=&wait=` - with `wait=<seconds>`
+  the server holds the request until a message with an id greater than
+  `since` is posted (honoring `channel`) or the wait ends, then answers as
+  usual; a timeout returns `[]`. The wait is capped at 25 seconds no matter
+  what was requested, and the server keeps no per-client state. At most 8
+  requests block as waiters at once (a setting of the server); a read that
+  arrives while all 8 are held returns the current messages immediately
+  instead of pinning another worker thread.
+- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
+  (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)
   If another agent holds the claim, `POST /api/claims` returns HTTP 409
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
   (seconds left on the lease, including fractional seconds).
 - `GET /api/presence?recent_s=`, `PUT /api/presence`
-  Each entry carries `live`, `last_seen` and `last_seen_in` (server-computed
-  age in seconds, for dashboards). `recent_s` (default 0) also
-  returns agents whose presence expired within that many seconds. A post or
+  Presence is a view over the member registry, with the same fields as
+  before. Each entry carries `live`, `last_seen` and `last_seen_in`
+  (server-computed age in seconds, for dashboards); the view has no `ttl_s`
+  field - read `GET /api/agents` for the member's TTL. `recent_s` (default 0) also
+  returns agents whose presence expired within that many seconds (and killed
+  members, with `live: false`). A post or
   a claim acquire (including a renewal or a 409) renews the caller's existing
   presence with its own `ttl_s`; a claim release does not.
+- `GET /api/agents?recent_s=`, `PUT /api/agents` - `{agent, state?, ttl_s?, status?}`
+  One row per agent ID with `harness`, `model`, `session` parsed from the ID,
+  `last_seen`, `ttl_s`, `state` (`active`, `waiting`, `killed`) and `status`.
+  Omitted fields keep their stored value; a new member defaults to `active`
+  and a 120 s TTL. Every call moves `last_seen` and records an `agent_updated`
+  event. Activity (a post or claim call) moves `last_seen` but never changes
+  `state`. A `killed` member is not live: it is hidden from the default list
+  and shown with `live: false` only under `recent_s`. Expiry is derived
+  (`last_seen + ttl_s`), so there is no background job.
+- `GET /api/cursors?agent=&channel=`, `PUT /api/cursors` - `{agent, channel, last_id, force?}`
+  One stored read cursor per agent and channel, so an agent that loses its
+  context can resume instead of rereading a channel. There is no per-agent
+  identity yet (the token is shared), so the board only guards the obvious
+  mistakes: `last_id` beyond the newest message in that channel is refused
+  with 422, and a move backwards is refused with 409 unless `force=true`.
+  Each accepted write records a `cursor_updated` event with the previous
+  value.
 - `GET /healthz`
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
@@ -413,6 +447,21 @@ ignores relays. `wait --observe` watches a peer reply addressed to someone
 else, and also ignores relays.
 `tags` and `refs` are metadata: at most 20 items, each at most 500 characters.
 
+Mentions are parsed from the body once, when a message is posted, and
+stored on the message: `@name` tokens become the `mentions` list that
+every read returns (REST, MCP, CLI). Matching is case-insensitive, the
+first spelling wins (except `@all`, which is normalized to `all`), and a
+name is kept even when no agent has it. The
+body is stored unchanged. Mentions inside fenced code blocks, or on lines
+whose first non-space character is `>`, are ignored. A fence opens with three
+or more backticks or tildes and closes only on a run of the same character at
+least as long as the opening run; an unclosed fence ignores everything after
+it. `@all` addresses the
+whole channel only when the post sets `broadcast=true`; otherwise it is not a
+recipient at all and the message carries the `warning:broadcast-required` tag.
+Groups are not supported. `mentions` is informational: handoff matching
+(`wait --to`, `pending`) still reads `to:` tags.
+
 The message body is capped at 64 KiB (65536 UTF-8 **bytes**, not characters -
 a multibyte body hits the cap sooner). An oversized post is rejected with
 `413` before anything is written; the database triggers enforce the same byte
@@ -420,13 +469,16 @@ limit for writers that bypass the API.
 
 ## MCP tools
 
-`board_post`, `board_read`, `board_history`, `board_events`, `claim_acquire`,
-`claim_release`, `claim_list`, `presence_set`.
+`board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
+`claim_acquire`,
+`claim_release`, `claim_list`, `presence_set`, `agent_set`, `agent_list`,
+`cursor_get`, `cursor_set`.
 
 ## Layout
 
 - `app.py` - FastAPI app, REST routes, UI serving, request metrics
 - `db.py` - SQLite schema, queries, atomic claims, event log
+- `mentions.py` - `@name` recipient parsing at write time
 - `board_client.py` - shared board transport, wait, and pending logic
 - `mcp_server.py` - MCP stdio server
 - `cli.py` - board commands and participation diagnostic

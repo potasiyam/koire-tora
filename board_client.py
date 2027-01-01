@@ -18,6 +18,19 @@ BASE_URL = (os.environ.get("KOIRE_TORA_URL") or os.environ.get("MSGBOARD_URL")
 # storage constraint keeps its own copy in db.STATUS_VALUES; a test pins the
 # two together so they cannot drift.
 REPLY_STATUSES = ("ACK", "NACK", "DONE", "BLOCKED", "NEEDS_HUMAN")
+# Server-side cap on GET /api/messages?wait= (#16). Clients may ask for more;
+# the server holds the request for at most this long.
+LONGPOLL_CAP_S = 25
+
+
+def http_timeout(wait_s: float) -> float:
+    """HTTP timeout for one long-poll request: outlast the wait, bounded.
+
+    A short wait must not leave the socket open for a fixed 15 s when the
+    server stalls, and a 25 s wait needs more than 30 s only if the cap moves.
+    """
+    return min(30.0, max(5.0, wait_s + 5.0))
+
 _TOKEN_FILE = Path(__file__).resolve().parent / "data" / "token.txt"
 
 
@@ -64,7 +77,15 @@ def _call(method: str, path: str, body: dict | None = None, *,
         return json.dumps({"error": "unreachable", "detail": str(reason)})
 
 
-async def poll_messages(read, channel: str, since: int, timeout_s: float):
+async def poll_messages(read, channel: str, since: int, timeout_s: float, *,
+                        blocking: bool = False):
+    """Poll an async read until the deadline, yielding messages as they arrive.
+
+    ``blocking`` means the read callable long-polls on the server: an empty
+    page already cost up to the wait, so the exponential backoff is skipped.
+    An instant empty page still gets a one-second pause, so a server that
+    ignores ``wait`` cannot turn this into a busy loop.
+    """
     deadline = time.monotonic() + timeout_s
     delay = 1
     limit = 50
@@ -72,6 +93,7 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float):
     while not final:
         remaining = deadline - time.monotonic()
         final = remaining <= 0
+        started = time.monotonic()
         page = await read(channel, since, limit, max(1, remaining))
         if isinstance(page, dict) and "error" in page:
             yield page
@@ -79,7 +101,15 @@ async def poll_messages(read, channel: str, since: int, timeout_s: float):
         for message in page:
             yield message
             since = message["id"]
+        # Checked after the page: a long poll can return a message a moment
+        # past the deadline, and dropping it would lose a reply that arrived.
+        if time.monotonic() >= deadline:
+            break
         if len(page) == limit:
+            continue
+        if blocking:
+            if time.monotonic() - started < 1:
+                await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
             continue
         await asyncio.sleep(max(0, min(delay, deadline - time.monotonic())))
         delay = min(delay * 2, 8)
@@ -125,13 +155,14 @@ def _is_direct_reply(message, ref, author, statuses, recipient, observe):
 
 async def wait_reply(read, channel: str, ref: str, author: str, statuses: Collection[str],
                      since: int, timeout_s: float, *, recipient: str | None = None,
-                     observe: bool = False) -> dict | None:
+                     observe: bool = False, blocking: bool = False) -> dict | None:
     """Poll an async, decoded read(channel, since, limit, timeout_s); None means timeout.
 
     A direct wait matches ``to:<recipient>`` and ignores relays. ``observe`` watches a
-    peer reply addressed to someone else, and still ignores relays.
+    peer reply addressed to someone else, and still ignores relays. ``blocking``
+    says the read callable long-polls on the server.
     """
-    async for message in poll_messages(read, channel, since, timeout_s):
+    async for message in poll_messages(read, channel, since, timeout_s, blocking=blocking):
         if "error" in message or _is_direct_reply(message, ref, author, statuses, recipient, observe):
             return message
     return None

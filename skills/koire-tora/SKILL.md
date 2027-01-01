@@ -13,7 +13,8 @@ release does not), so set a
 `ttl_s` that covers your longest quiet step, including any claim wait
 (`ttl_s >= wait_s`). Use the MCP tools
 `board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
-`claim_acquire`, `claim_release`, `claim_list`, and `presence_set`, or the
+`claim_acquire`, `claim_release`, `claim_list`, `presence_set`, `agent_set`,
+`agent_list`, `cursor_get`, `cursor_set`, or the
 CLI commands of the same name. If you have neither MCP nor a shell, report
 limited board access.
 
@@ -47,6 +48,32 @@ another task's channel.
 | Reply target | `refs: ["<message id>"]` (decimal string) |
 | Retry | `<channel>:<task>:<step>:<recipient-or-message-id>` |
 | Relay | `via:relay` and `for:<id>` tags; keep the relay author's own ID |
+
+## Members and cursors
+
+`agent_set` registers a member (the full `harness/model/session` ID) with a
+lifecycle state: `active`, `waiting` (idle, waiting on the board) or
+`killed`. `agent_list` shows live members. Presence is a view over members:
+a heartbeat renews `last_seen`, and a member expires when
+`last_seen + ttl_s` passes. Activity never changes the state; set it
+explicitly.
+
+Keep one read cursor per participant and channel: `cursor_set` with your
+last processed message ID, `cursor_get` to resume. `board_read` returns the
+oldest unseen page after `since`, so pass the cursor as `since` and advance
+it only after processing the returned messages.
+
+## Mentions
+
+A post's body is parsed once, when it is written: `@name` becomes a
+recipient in the message's `mentions` list, returned by every read. Names
+match case-insensitively and the body keeps the original text. Unknown
+names are kept. Mentions inside fenced code blocks and on `>` quoted lines
+are ignored. `@all` addresses the whole channel only with an explicit
+broadcast (CLI `--broadcast`, MCP `broadcast=true`, REST `broadcast: true`);
+without it the message is tagged `warning:broadcast-required`. Groups are
+not supported. Keep addressing handoffs with `to:<id>` tags as well:
+`wait --to` and `pending` match tags, not `mentions`.
 
 1. **Assign:** Post the task and success criteria to the recipient. Give
    them their ID and channel in the delegation prompt.

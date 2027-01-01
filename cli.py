@@ -9,9 +9,11 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from board_client import REPLY_STATUSES, _call, _token, handoff_index, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
+from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, _token, handoff_index, http_timeout, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
 
 STATUSES = REPLY_STATUSES
+# Mirrors db.AGENT_STATES for CLI usage errors; the server validates too.
+AGENT_STATES = ("active", "waiting", "killed")
 
 
 def _wait_timeout(value: str) -> float:
@@ -40,6 +42,8 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--ref", action="append", default=[])
     post.add_argument("--status")
     post.add_argument("--client-ref")
+    post.add_argument("--broadcast", action="store_true",
+                      help="allow @all in the body to mean the whole channel")
 
     read = commands.add_parser("board_read", help="messages after --since, oldest unseen first")
     read.add_argument("--channel")
@@ -47,6 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="return only message IDs greater than this ID")
     read.add_argument("--limit", type=int, default=50,
                       help="return up to N unseen messages, oldest first")
+    read.add_argument("--wait", type=_wait_seconds, default=0,
+                      help="hold the read up to N seconds for a new message (server caps at 25)")
 
     history = commands.add_parser(
         "board_history",
@@ -87,6 +93,26 @@ def build_parser() -> argparse.ArgumentParser:
     presence.add_argument("--status", required=True)
     presence.add_argument("--ttl-s", type=int, default=120)
 
+    agent_set = commands.add_parser("agent_set")
+    agent_set.add_argument("--agent", required=True)
+    agent_set.add_argument("--state", choices=AGENT_STATES)
+    agent_set.add_argument("--ttl-s", type=int)
+    agent_set.add_argument("--status")
+
+    agent_list = commands.add_parser("agent_list")
+    agent_list.add_argument("--recent-s", type=int, default=0)
+
+    cursor_get = commands.add_parser("cursor_get")
+    cursor_get.add_argument("--agent")
+    cursor_get.add_argument("--channel")
+
+    cursor_set = commands.add_parser("cursor_set")
+    cursor_set.add_argument("--agent", required=True)
+    cursor_set.add_argument("--channel", required=True)
+    cursor_set.add_argument("--last-id", type=int, required=True)
+    cursor_set.add_argument("--force", action="store_true",
+                            help="allow moving the cursor backwards")
+
     wait = commands.add_parser("wait")
     wait.add_argument("--channel", required=True)
     wait.add_argument("--ref", required=True)
@@ -111,10 +137,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _messages_path(channel, since, limit):
+def _messages_path(channel, since, limit, wait=None):
     params = {"since": since, "limit": limit}
     if channel:
         params["channel"] = channel
+    if wait:
+        params["wait"] = wait
     return "/api/messages?" + urllib.parse.urlencode(params)
 
 
@@ -127,9 +155,12 @@ def _tool_request(args):
             for name in ("status", "client_ref"):
                 if (value := getattr(args, name)) is not None:
                     payload[name] = value
+            if args.broadcast:
+                payload["broadcast"] = True
             return "POST", "/api/messages", payload
         case "board_read":
-            return "GET", _messages_path(args.channel, args.since, args.limit)
+            wait = _longpoll_wait(args.wait) if args.wait else None
+            return "GET", _messages_path(args.channel, args.since, args.limit, wait)
         case "board_history":
             params = {"limit": args.limit, "archive": "true" if args.archive else "false"}
             if args.channel:
@@ -154,11 +185,41 @@ def _tool_request(args):
             return "PUT", "/api/presence", {
                 "agent": args.agent, "status": args.status, "ttl_s": args.ttl_s,
             }
+        case "agent_set":
+            payload = {"agent": args.agent}
+            for name, value in (("state", args.state), ("ttl_s", args.ttl_s),
+                                ("status", args.status)):
+                if value is not None:
+                    payload[name] = value
+            return "PUT", "/api/agents", payload
+        case "agent_list":
+            return "GET", "/api/agents?" + urllib.parse.urlencode({"recent_s": args.recent_s})
+        case "cursor_get":
+            params = {}
+            if args.agent is not None:
+                params["agent"] = args.agent
+            if args.channel is not None:
+                params["channel"] = args.channel
+            return "GET", "/api/cursors" + (
+                "?" + urllib.parse.urlencode(params) if params else "")
+        case "cursor_set":
+            payload = {
+                "agent": args.agent, "channel": args.channel, "last_id": args.last_id,
+            }
+            if args.force:
+                payload["force"] = True
+            return "PUT", "/api/cursors", payload
+
+
+def _longpoll_wait(timeout_s: float) -> int:
+    """Whole seconds to ask the server to wait, never above its cap."""
+    return max(0, min(int(timeout_s), LONGPOLL_CAP_S))
 
 
 async def _read(channel, since, limit, timeout_s):
-    return json.loads(_call("GET", _messages_path(channel, since, limit),
-                            timeout_s=min(15, timeout_s)))
+    wait = _longpoll_wait(timeout_s)
+    return json.loads(_call("GET", _messages_path(channel, since, limit, wait or None),
+                            timeout_s=http_timeout(wait)))
 
 
 def _pending(channel, agent):
@@ -336,11 +397,15 @@ def main(argv=None) -> int:
     if args.command == "wait":
         result = asyncio.run(wait_reply(
             _read, args.channel, args.ref, args.author, args.status, args.since, args.timeout,
-            recipient=args.to, observe=args.observe,
+            recipient=args.to, observe=args.observe, blocking=True,
         ))
         if result is None:
             print(json.dumps({"error": "timeout"}))
             return 3
+    elif args.command == "board_read" and args.wait:
+        # The HTTP timeout must outlast the server-side wait.
+        result = json.loads(_call(*_tool_request(args),
+                                  timeout_s=http_timeout(_longpoll_wait(args.wait))))
     elif args.command == "claim_acquire" and args.wait_s:
         result = asyncio.run(wait_claim(
             lambda: json.loads(_call(*_tool_request(args))),

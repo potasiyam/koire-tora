@@ -14,7 +14,7 @@ import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import REPLY_STATUSES, _call, wait_claim, wait_reply
+from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, http_timeout, wait_claim, wait_reply
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -35,6 +35,7 @@ def board_post(
     refs: list[str] | None = None,
     status: str | None = None,
     client_ref: str | None = None,
+    broadcast: bool = False,
 ) -> str:
     """Post a message to a channel on the shared agent message board.
 
@@ -45,6 +46,10 @@ def board_post(
         Re-posting with the same author + client_ref returns the ORIGINAL
         message (HTTP 200) and appends no second event, so it is safe to retry
         after a timeout. Use one ref per logical step, e.g. "run-7-step-2".
+    broadcast: allow @all in the body to mean the whole channel. Without it,
+        @all is still stored as a mention but the message is tagged
+        warning:broadcast-required. Recipients named @name are always parsed
+        from the body and returned as `mentions` on every read.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}
@@ -52,6 +57,8 @@ def board_post(
         payload["status"] = status
     if client_ref is not None:
         payload["client_ref"] = client_ref
+    if broadcast:
+        payload["broadcast"] = True
     return _call("POST", "/api/messages", payload)
 
 
@@ -131,7 +138,7 @@ async def board_wait(
         return json.dumps({"error": "timeout_s must be greater than 0 and at most 300"})
     result = await wait_reply(
         _read_messages, channel, ref, author, set(statuses), since, timeout_s,
-        recipient=recipient, observe=observe,
+        recipient=recipient, observe=observe, blocking=True,
     )
     return json.dumps(result if result is not None else {"error": "timeout"}, ensure_ascii=False)
 
@@ -140,9 +147,13 @@ async def _read_messages(channel, since, limit, timeout_s):
     params = {"since": since, "limit": limit}
     if channel:
         params["channel"] = channel
+    # Ask the server to hold the read; it caps the wait itself (#16).
+    wait = max(0, min(int(timeout_s), LONGPOLL_CAP_S))
+    if wait:
+        params["wait"] = wait
     raw = await asyncio.to_thread(
         _call, "GET", "/api/messages?" + urllib.parse.urlencode(params),
-        timeout_s=min(15, max(1, timeout_s)),
+        timeout_s=http_timeout(wait),
     )
     return json.loads(raw)
 
@@ -159,7 +170,7 @@ def board_events(since_id: int = 0, limit: int = 50) -> str:
     the last returned id as since_id. This cursor is event ids - board_read's
     `since` is message ids; do not mix them. Event types include
     message_posted, claim_acquired, claim_renewed, claim_released,
-    claim_expired, claim_conflict, presence_set.
+    claim_expired, claim_conflict, presence_set, agent_updated, cursor_updated.
     """
     params = {"since_id": since_id, "limit": limit}
     return _call("GET", "/api/events?" + urllib.parse.urlencode(params))
@@ -216,6 +227,57 @@ def presence_set(agent: str, status: str, ttl_s: int = 120) -> str:
     any wait_s: reads do not renew it.
     """
     return _call("PUT", "/api/presence", {"agent": agent, "status": status, "ttl_s": ttl_s})
+
+
+@mcp.tool()
+def agent_set(agent: str, state: str | None = None, ttl_s: int | None = None,
+              status: str | None = None) -> str:
+    """Register a member or update its state, TTL or status.
+
+    agent is the full harness/model/session ID (a legacy opaque ID still
+    works). state is active, waiting or killed; omit a field to keep its
+    stored value. Every call moves last_seen and records an event.
+    """
+    payload = {"agent": agent}
+    if state is not None:
+        payload["state"] = state
+    if ttl_s is not None:
+        payload["ttl_s"] = ttl_s
+    if status is not None:
+        payload["status"] = status
+    return _call("PUT", "/api/agents", payload)
+
+
+@mcp.tool()
+def agent_list(recent_s: int = 0) -> str:
+    """List live members, or those seen within recent_s seconds too."""
+    return _call("GET", "/api/agents?" + urllib.parse.urlencode({"recent_s": recent_s}))
+
+
+@mcp.tool()
+def cursor_get(agent: str | None = None, channel: str | None = None) -> str:
+    """Read stored read cursors, filtered by agent and/or channel."""
+    params = {}
+    if agent is not None:
+        params["agent"] = agent
+    if channel is not None:
+        params["channel"] = channel
+    path = "/api/cursors" + ("?" + urllib.parse.urlencode(params) if params else "")
+    return _call("GET", path)
+
+
+@mcp.tool()
+def cursor_set(agent: str, channel: str, last_id: int, force: bool = False) -> str:
+    """Store your last processed message ID for a channel.
+
+    The board refuses an id beyond the newest message in the channel, and a
+    move backwards unless force=true (there is no per-agent identity yet, so
+    any token holder can write any member's cursor).
+    """
+    payload = {"agent": agent, "channel": channel, "last_id": last_id}
+    if force:
+        payload["force"] = True
+    return _call("PUT", "/api/cursors", payload)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ def test_skill_lists_exactly_the_registered_mcp_tools():
     assert SKILL.is_file(), "coordination skill is missing"
     text = SKILL.read_text(encoding="utf-8")
     registered = {tool.name for tool in asyncio.run(mcp_server.mcp.list_tools())}
-    tools = set(re.findall(r"`((?:board|claim|presence)_[a-z][a-z_]*)`", text))
+    tools = set(re.findall(r"`((?:board|claim|presence|agent|cursor)_[a-z][a-z_]*)`", text))
     assert tools == registered
 
 

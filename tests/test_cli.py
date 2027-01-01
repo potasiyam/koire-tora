@@ -40,6 +40,8 @@ def test_cli_exposes_all_mcp_tools(cli):
       "--ref", "1", "--ref", "2", "--status", "ACK", "--client-ref", "c:t:ack"]),
     ("board_post", {"channel": "c", "author": "A", "body": "plain"},
      ["--channel", "c", "--author", "A", "--body", "plain"]),
+    ("board_post", {"channel": "c", "author": "A", "body": "hi", "broadcast": True},
+     ["--channel", "c", "--author", "A", "--body", "hi", "--broadcast"]),
     ("board_read", {"channel": "a & b", "since": 7, "limit": 4},
      ["--channel", "a & b", "--since", "7", "--limit", "4"]),
     ("board_read", {}, []),
@@ -55,6 +57,12 @@ def test_cli_exposes_all_mcp_tools(cli):
     ("claim_list", {}, []),
     ("presence_set", {"agent": "A", "status": "working", "ttl_s": 7},
      ["--agent", "A", "--status", "working", "--ttl-s", "7"]),
+    ("agent_set", {"agent": "a/b/c", "state": "waiting", "ttl_s": 30, "status": "idle"},
+     ["--agent", "a/b/c", "--state", "waiting", "--ttl-s", "30", "--status", "idle"]),
+    ("agent_list", {"recent_s": 60}, ["--recent-s", "60"]),
+    ("cursor_get", {"agent": "a", "channel": "c"}, ["--agent", "a", "--channel", "c"]),
+    ("cursor_set", {"agent": "a", "channel": "c", "last_id": 7},
+     ["--agent", "a", "--channel", "c", "--last-id", "7"]),
 ])
 def test_cli_and_mcp_send_the_same_request(cli, monkeypatch, capsys, tool, kwargs, options):
     requests = []
