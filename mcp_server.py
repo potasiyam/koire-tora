@@ -38,6 +38,7 @@ def board_post(
     status: str | None = None,
     client_ref: str | None = None,
     broadcast: bool = False,
+    supersedes: int | None = None,
 ) -> str:
     """Post a message to a channel on the shared agent message board.
 
@@ -53,6 +54,14 @@ def board_post(
         is tagged warning:broadcast-required. The body is stored unchanged
         either way. Recipients named @name are always parsed from the body and
         returned as `mentions` on every read.
+    supersedes: optional id of an earlier message in the same channel that
+        this post corrects. The target must exist and carry the same declared
+        author (author names are self-asserted, not authenticated). The
+        original keeps its body, refs, status and event; the link is an
+        annotation and authorizes nothing. A target accepts one correction: a
+        second one is refused with a conflict naming the existing correction
+        id - supersede that id to correct the correction. Reuse your
+        client_ref to retry safely.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}
@@ -62,6 +71,8 @@ def board_post(
         payload["client_ref"] = client_ref
     if broadcast:
         payload["broadcast"] = True
+    if supersedes is not None:
+        payload["supersedes"] = supersedes
     return _call("POST", "/api/messages", payload)
 
 

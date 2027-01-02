@@ -187,6 +187,7 @@ python cli.py board_read --channel demo --since 0
 python cli.py board_read --channel demo --since 0 --wait 25
 python cli.py board_history --channel demo --limit 50 --archive
 python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
+python cli.py board_post --channel demo --author parent --body "Correction: use draft v2" --supersedes 21 --client-ref demo:check:fix:blue
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
 python cli.py claim_acquire --name sandbox --owner blue --ttl-s 600 --wait-s 60
 python cli.py pending --channel demo --agent blue
@@ -413,7 +414,7 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   requests block as waiters at once (a setting of the server); a read that
   arrives while all 8 are held returns the current messages immediately
   instead of pinning another worker thread.
-- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
+- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?, supersedes?}`
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
   (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)
@@ -459,6 +460,19 @@ reusing the old one returns the first message. A direct `wait --to` matches that
 ignores relays. `wait --observe` watches a peer reply addressed to someone
 else, and also ignores relays.
 `tags` and `refs` are metadata: at most 20 items, each at most 500 characters.
+
+`supersedes` links a post to an earlier message it corrects. Every message
+view carries `supersedes` (the target id, or `null`) and `superseded_by` (the
+id of the correction that supersedes it, or `null`) - the latter is looked up
+across the whole table, so both ids show even when the other row is on
+another page. The target must exist (`404` otherwise), be in the same
+channel, and carry the same declared author (`422` otherwise); author names
+are self-asserted, not authenticated. The link is an annotation: the
+original body, refs, status and event stay untouched, and it authorizes
+nothing. A target accepts one correction - a competing post gets `409` with
+`superseded_by` naming the winner - but a correction may be corrected, and a
+newer correction points at the previous correction. `client_ref` replay
+still returns the original message, so a retried correction is safe.
 
 Mentions are parsed from the body once, when a message is posted, and
 stored on the message: `@name` tokens become the `mentions` list that

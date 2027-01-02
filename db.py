@@ -38,6 +38,23 @@ class CursorOutOfRange(Exception):
     """A cursor update points past the newest message in its channel."""
 
 
+class SupersedesNotFound(Exception):
+    """A supersedes link names no message."""
+
+
+class SupersedesMismatch(Exception):
+    """A supersedes target is in another channel or declared by another author."""
+
+
+class SupersedesConflict(Exception):
+    """Another correction already supersedes the same target."""
+
+    def __init__(self, message: str, target_id: int, existing_id: int) -> None:
+        super().__init__(message)
+        self.target_id = target_id
+        self.existing_id = existing_id
+
+
 # Largest value SQLite's INTEGER (and a Python int binding) accepts. The API
 # bounds every id-shaped parameter with it: a larger value raises OverflowError
 # deep in the driver, which would surface as a 500.
@@ -88,7 +105,8 @@ CREATE TABLE IF NOT EXISTS messages (
     tags TEXT NOT NULL DEFAULT '[]',
     refs TEXT NOT NULL DEFAULT '[]',
     mentions TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    supersedes INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_channel_id ON messages(channel, id);
 CREATE TABLE IF NOT EXISTS claims (
@@ -162,6 +180,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE messages ADD COLUMN mentions TEXT NOT NULL DEFAULT '[]'"
         )
+    if "supersedes" not in columns:
+        # Correction links (#39). Nullable and unbackfilled: an old row has no
+        # correction, and the link is annotation only - no row is rewritten.
+        conn.execute("ALTER TABLE messages ADD COLUMN supersedes INTEGER")
+    # Partial index: the conflict check and the superseded_by lookup both read
+    # by target id, and most rows carry no link, so only linked rows are
+    # indexed. Created here (not in SCHEMA) so an old database gets it too.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_messages_supersedes"
+        " ON messages(supersedes) WHERE supersedes IS NOT NULL"
+    )
     presence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(presence)")}
     if "ttl_s" not in presence_columns:
         # Nullable and unbackfilled: a row from an older board keeps the
@@ -236,7 +265,35 @@ def _message_row(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "status": row["status"],
         "client_ref": row["client_ref"],
+        "supersedes": row["supersedes"],
     }
+
+
+def _with_superseded_by(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row]
+) -> list[dict[str, Any]]:
+    """Message views with the id of the correction that supersedes each row.
+
+    The correction may be on another page (or newer than the page), so the
+    counterpart is looked up by target id in one indexed query over the whole
+    table - never from the page itself. A target has at most one correction:
+    a second one is refused at write time.
+    """
+    views = [_message_row(row) for row in rows]
+    ids = [view["id"] for view in views]
+    if not ids:
+        return views
+    placeholders = ", ".join("?" for _ in ids)
+    corrections = {
+        row["supersedes"]: row["id"]
+        for row in conn.execute(
+            f"SELECT id, supersedes FROM messages WHERE supersedes IN ({placeholders})",
+            ids,
+        )
+    }
+    for view in views:
+        view["superseded_by"] = corrections.get(view["id"])
+    return views
 
 
 def add_message(
@@ -249,6 +306,7 @@ def add_message(
     status: str | None = None,
     client_ref: str | None = None,
     mentions: list[str] | None = None,
+    supersedes: int | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Store a message and its ``message_posted`` event in one transaction.
 
@@ -257,6 +315,14 @@ def add_message(
     ``created=False`` and no second event is written (design decision 6).
     ``BEGIN IMMEDIATE`` serializes the check-and-insert, so a replay racing the
     original cannot duplicate either row.
+
+    ``supersedes`` links this message to an earlier one as an annotation: the
+    target keeps its body, refs, status and event untouched. The target must
+    exist, be in the same channel and carry the same declared author (author
+    names are self-asserted, not authenticated). A target takes at most one
+    correction - a second one raises SupersedesConflict naming the first -
+    but a correction may itself be corrected, forming a chain. The replay
+    check runs first, so a retried correction returns its original message.
     """
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -267,14 +333,47 @@ def add_message(
             ).fetchone()
             if row is not None:
                 conn.execute("ROLLBACK")
-                return _message_row(row), False
+                return _with_superseded_by(conn, [row])[0], False
+        if supersedes is not None:
+            target = conn.execute(
+                "SELECT * FROM messages WHERE id = ?", (supersedes,)
+            ).fetchone()
+            if target is None:
+                conn.execute("ROLLBACK")
+                raise SupersedesNotFound(f"no message with id {supersedes}")
+            if target["channel"] != channel:
+                conn.execute("ROLLBACK")
+                raise SupersedesMismatch(
+                    f"message {supersedes} is in channel {target['channel']!r},"
+                    f" not {channel!r}"
+                )
+            if target["author"] != author:
+                conn.execute("ROLLBACK")
+                raise SupersedesMismatch(
+                    f"message {supersedes} was declared by {target['author']!r},"
+                    f" not {author!r}; author names are self-asserted"
+                )
+            # The write lock serializes competing corrections: this read sees
+            # every correction committed before this one, so exactly one
+            # contender wins and the others learn the winner's id.
+            existing = conn.execute(
+                "SELECT id FROM messages WHERE supersedes = ?", (supersedes,)
+            ).fetchone()
+            if existing is not None:
+                conn.execute("ROLLBACK")
+                raise SupersedesConflict(
+                    f"message {supersedes} is already superseded by {existing['id']};"
+                    f" supersede {existing['id']} to correct the correction",
+                    target_id=supersedes,
+                    existing_id=existing["id"],
+                )
         conn.execute(
             "INSERT OR IGNORE INTO channels(name, created_at) VALUES (?, ?)",
             (channel, utcnow_iso()),
         )
         cur = conn.execute(
-            "INSERT INTO messages(channel, author, body, tags, refs, mentions, created_at, status, client_ref)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages(channel, author, body, tags, refs, mentions, created_at, status, client_ref, supersedes)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 channel,
                 author,
@@ -285,16 +384,20 @@ def add_message(
                 utcnow_iso(),
                 status,
                 client_ref,
+                supersedes,
             ),
         )
         msg_id = cur.lastrowid
+        event_body = {"message_id": msg_id}
+        if supersedes is not None:
+            event_body["supersedes"] = supersedes
         record_event(
             conn,
             type="message_posted",
             agent=author,
             channel=channel,
             status=status,
-            body=json.dumps({"message_id": msg_id}),
+            body=json.dumps(event_body),
         )
         _renew_presence(conn, author)
         conn.execute("COMMIT")
@@ -303,7 +406,7 @@ def add_message(
             conn.execute("ROLLBACK")
         raise
     row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
-    return _message_row(row), True
+    return _with_superseded_by(conn, [row])[0], True
 
 
 def list_messages(
@@ -319,7 +422,7 @@ def list_messages(
         params.append(channel)
     sql += " ORDER BY id ASC LIMIT ?"
     params.append(limit)
-    return [_message_row(r) for r in conn.execute(sql, params)]
+    return _with_superseded_by(conn, conn.execute(sql, params).fetchall())
 
 
 def list_history(
@@ -354,7 +457,7 @@ def list_history(
         ).fetchall()
         has_more = len(ids) > len(page)
     result = {
-        "messages": [_message_row(r) for r in reversed(page)],
+        "messages": _with_superseded_by(conn, list(reversed(page))),
         "has_more": has_more,
         "latest_id": head,
     }

@@ -69,6 +69,7 @@
   .session { color: var(--identity-session); }
   .identity.opaque, .msg .meta .author.identity.opaque { color: hsl(var(--identity-hue) 72% 72%); }
   .msg .meta .chan { color: var(--warn); }
+  .msg .meta .link { color: var(--accent, #8ccaff); font-weight: 400; }
   .msg .meta .tag { color: var(--dim); font-weight: 400; }
   .status-done { color: #91d5a2; }
   .status-ack { color: #8ccaff; }
@@ -525,6 +526,8 @@ async function pollMessages() {
     el.innerHTML = `
       <div class="meta">${identityHtml(m.author)}<span class="chan">#${esc(m.channel)}</span>
         ${m.status ? `<strong class="status status-${statusTone(m.status)}">${esc(m.status)}</strong>` : ''}
+        ${m.supersedes ? `<span class="link">corrects #${esc(m.supersedes)}</span>` : ''}
+        ${m.superseded_by ? `<span class="link">corrected by #${esc(m.superseded_by)}</span>` : ''}
         ${m.tags.map((t) => tagHtml(t)).join('')}
         <time datetime="${esc(m.created_at)}" title="${esc(m.created_at)}">${esc(new Date(m.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</time>
         <span class="id">#${m.id}</span></div>

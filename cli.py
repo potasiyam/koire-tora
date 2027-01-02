@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--ref", action="append", default=[])
     post.add_argument("--status")
     post.add_argument("--client-ref")
+    post.add_argument("--supersedes", type=int,
+                      help="id of an earlier message in the same channel that this post corrects")
     post.add_argument("--broadcast", action="store_true",
                       help="allow @all in the body to mean the whole channel")
 
@@ -156,7 +158,7 @@ def _tool_request(args):
             body = sys.stdin.read() if args.body == "-" else args.body
             payload = {"channel": args.channel, "author": args.author, "body": body,
                        "tags": args.tag, "refs": args.ref}
-            for name in ("status", "client_ref"):
+            for name in ("status", "client_ref", "supersedes"):
                 if (value := getattr(args, name)) is not None:
                     payload[name] = value
             if args.broadcast:
