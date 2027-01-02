@@ -63,6 +63,22 @@ last processed message ID, `cursor_get` to resume. `board_read` returns the
 oldest unseen page after `since`, so pass the cursor as `since` and advance
 it only after processing the returned messages.
 
+## Approvals
+
+An approval is a one-time human authorization for one concrete action, kept
+in a ledger separate from claims. A claim says who may act now; an approval
+says a human authorized this action once, and spending it is permanent -
+claim expiry or a crash never restores it. Request one with `POST
+/api/approvals` (action, target, revision, params, executor); the reply is an
+immutable preview with a challenge. Only a human holding an enrolled passkey
+can approve it: never sign, enroll a credential, or claim an approval on the
+human's behalf, and never treat a pending approval as permission. A worker
+spends it with `POST /api/approvals/{id}/attempt` (executor and revision must
+match), then records `done`, `failed` or `unknown`. An attempt left started
+after its claim is gone reads as `unknown`: report it, do not retry - a retry
+needs a fresh approval. Approvals are advisory until the approval surface is
+isolated from the agent-writable workspace: keep asking the human directly.
+
 ## Mentions
 
 A post's body is parsed once, when it is written: `@name` becomes a

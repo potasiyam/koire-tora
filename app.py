@@ -5,6 +5,8 @@ Run:  python -m uvicorn app:app --host 127.0.0.1 --port 8765
 from __future__ import annotations
 
 import hmac
+import hashlib
+import json
 import os
 import secrets
 import threading
@@ -18,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+import approvals
 import db
 import mentions
 
@@ -44,6 +47,13 @@ MAX_LONGPOLL_S = 25.0
 # every sync route, including POST /api/messages and /healthz. A read that
 # cannot take a slot answers immediately with the current messages instead.
 MAX_WAITERS = 8
+# Cap on an approval's params payload: it is preview text a human reads, not a
+# transport for files.
+APPROVAL_PARAMS_MAX_BYTES = 8192
+# Defaults for the origin/RP ID an approval is bound to. RP IDs cannot be IP
+# literals, so the default is the localhost name, which is a secure context.
+DEFAULT_APPROVAL_ORIGIN = "http://localhost:8765"
+DEFAULT_APPROVAL_RP_ID = "localhost"
 
 
 def _utf8_renderable(value: Any) -> Any:
@@ -112,6 +122,57 @@ class CursorIn(BaseModel):
     force: bool = False
 
 
+class CredentialIn(BaseModel):
+    # COSE_Key as returned by an authenticator's registration (CBOR, base64url).
+    cose_key: str = Field(min_length=1, max_length=2000)
+    label: str | None = Field(default=None, max_length=100)
+    # Optional: with no registration ceremony to hand out the authenticator's
+    # own id, a caller may name the credential; otherwise it is derived from
+    # the key.
+    credential_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ApprovalIn(BaseModel):
+    """One immutable approval request: a preview a human signs once."""
+
+    action: str = Field(min_length=1, max_length=100)
+    target: str = Field(min_length=1, max_length=500)
+    revision: str | None = Field(default=None, max_length=200)
+    params: dict[str, Any] = Field(default_factory=dict)
+    executor: str | None = Field(default=None, max_length=100)
+    channel: str | None = Field(default=None, max_length=100)
+    requested_by: str = Field(min_length=1, max_length=100)
+    expires_in: int = Field(default=300, gt=0, le=3600)
+
+
+class AssertionIn(BaseModel):
+    """A WebAuthn assertion, base64url fields exactly as the browser sends them."""
+
+    credential_id: str = Field(min_length=1, max_length=200)
+    client_data_json: str = Field(min_length=1, max_length=8192)
+    authenticator_data: str = Field(min_length=1, max_length=8192)
+    signature: str = Field(min_length=1, max_length=1024)
+
+
+class RevokeIn(BaseModel):
+    credential_id: str = Field(min_length=1, max_length=200)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class AttemptIn(BaseModel):
+    worker: str = Field(min_length=1, max_length=100)
+    # Recorded, never authoritative: the claim's lifetime is separate from the
+    # approval's, so its expiry can never restore a consumed approval.
+    claim_name: str | None = Field(default=None, max_length=200)
+    revision: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AttemptFinishIn(BaseModel):
+    state: Literal["done", "failed", "unknown"]
+    note: str | None = Field(default=None, max_length=500)
+
+
 # --------------------------------------------------------------------------
 # auth
 # --------------------------------------------------------------------------
@@ -154,6 +215,23 @@ def ensure_token(data_dir: Path) -> str:
     except OSError:
         pass
     return token
+
+
+def ensure_instance_id(data_dir: Path) -> str:
+    """Stable id for this board database, created once in the data directory.
+
+    Approval challenges embed it, so an assertion signed for one board cannot
+    be replayed against a copy of its database running elsewhere.
+    """
+    instance_file = data_dir / "instance.txt"
+    if instance_file.exists():
+        instance = instance_file.read_text(encoding="utf-8").strip()
+        if instance:
+            return instance
+    instance = secrets.token_hex(16)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    instance_file.write_text(instance + "\n", encoding="utf-8")
+    return instance
 
 
 def _connect(request: Request):
@@ -267,6 +345,8 @@ def create_app(
     metrics_window_s: float = 60.0,
     longpoll_max_s: float = MAX_LONGPOLL_S,
     max_waiters: int = MAX_WAITERS,
+    approval_origin: str | None = None,
+    approval_rp_id: str | None = None,
 ) -> FastAPI:
     if data_dir is None:
         data_dir = (os.environ.get("KOIRE_TORA_DATA_DIR")
@@ -276,11 +356,22 @@ def create_app(
     db_path = data_dir / "board.db"
     db.init_db(db_path)
     token = ensure_token(data_dir)
+    instance_id = ensure_instance_id(data_dir)
 
     app = FastAPI(title="koire-tora", version="1.0.0")
     app.state.data_dir = data_dir
     app.state.db_path = db_path
     app.state.token = token
+    # Approval bindings: what a signed assertion is good for. Stored on each
+    # approval at creation, so changing the config later neither loosens nor
+    # invalidates old approvals.
+    app.state.instance_id = instance_id
+    app.state.approval_origin = (
+        approval_origin or os.environ.get("KOIRE_TORA_ORIGIN") or DEFAULT_APPROVAL_ORIGIN
+    ).rstrip("/")
+    app.state.approval_rp_id = (
+        approval_rp_id or os.environ.get("KOIRE_TORA_RP_ID") or DEFAULT_APPROVAL_RP_ID
+    )
     app.state.metrics = RequestMetrics(data_dir / "metrics.log", window_s=metrics_window_s)
     # Long-poll support (#16): a waiter blocks on this shared condition and a
     # post notifies it. Nothing is stored per client, so a dropped connection
@@ -471,6 +562,174 @@ def create_app(
             except db.ClaimNotFound as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except db.ClaimConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # ---- approvals (#28) ------------------------------------------------
+    # The board only records and gates; it never executes the approved action.
+    # Until the approval surface is isolated from the agent-writable
+    # workspace, every approval is advisory and clients must keep asking the
+    # human directly.
+
+    @api.post("/approvals/credentials", status_code=201)
+    def post_approval_credential(
+        request: Request, cred: CredentialIn
+    ) -> dict[str, Any]:
+        try:
+            raw_key = approvals.b64url_decode(cred.cose_key)
+            public_key = approvals.parse_cose_key(raw_key)
+        except approvals.ApprovalVerificationError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"invalid COSE key: {exc}"
+            ) from exc
+        credential_id = cred.credential_id or approvals.b64url_encode(
+            hashlib.sha256(raw_key).digest()[:16]
+        )
+        with closing(_connect(request)) as conn:
+            try:
+                return db.enroll_credential(
+                    conn, credential_id, public_key, label=cred.label
+                )
+            except db.ApprovalConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.get("/approvals/credentials")
+    def get_approval_credentials(request: Request) -> list[dict[str, Any]]:
+        with closing(_connect(request)) as conn:
+            return db.list_credentials(conn)
+
+    @api.post("/approvals", status_code=201)
+    def post_approval(request: Request, body: ApprovalIn) -> dict[str, Any]:
+        params_json = json.dumps(body.params)
+        if len(params_json.encode("utf-8")) > APPROVAL_PARAMS_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"approval params exceed {APPROVAL_PARAMS_MAX_BYTES} bytes",
+            )
+        instance = request.app.state.instance_id
+        # The board instance is inside the signed challenge: an assertion
+        # signed here is not valid for a copy of this database elsewhere.
+        challenge = approvals.b64url_encode(
+            f"{instance}.{secrets.token_urlsafe(32)}".encode("utf-8")
+        )
+        with closing(_connect(request)) as conn:
+            return db.create_approval(
+                conn,
+                instance=instance,
+                action=body.action,
+                target=body.target,
+                revision=body.revision,
+                params=body.params,
+                executor=body.executor,
+                channel=body.channel,
+                requested_by=body.requested_by,
+                challenge=challenge,
+                rp_id=request.app.state.approval_rp_id,
+                origin=request.app.state.approval_origin,
+                ttl_s=body.expires_in,
+            )
+
+    @api.get("/approvals")
+    def get_approvals(
+        request: Request,
+        state: str | None = Query(default=None, max_length=20),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> list[dict[str, Any]]:
+        with closing(_connect(request)) as conn:
+            return db.list_approvals(conn, state=state, limit=limit)
+
+    @api.get("/approvals/{approval_id}")
+    def get_approval(request: Request, approval_id: str) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            try:
+                return db.get_approval(conn, approval_id)
+            except db.ApprovalNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.post("/approvals/{approval_id}/approve")
+    def post_approval_approve(
+        request: Request, approval_id: str, assertion: AssertionIn
+    ) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            row = db.get_approval_raw(conn, approval_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="no such approval")
+            credential = db.get_credential(conn, assertion.credential_id)
+            if credential is None:
+                raise HTTPException(status_code=404, detail="credential is not enrolled")
+            try:
+                sign_count = approvals.verify_assertion(
+                    credential["public_key"],
+                    credential["sign_count"],
+                    client_data_json=assertion.client_data_json,
+                    authenticator_data=assertion.authenticator_data,
+                    signature=assertion.signature,
+                    expected_challenge=row["challenge"],
+                    expected_origin=row["origin"],
+                    expected_rp_id=row["rp_id"],
+                )
+            except approvals.ApprovalVerificationError as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"assertion rejected: {exc}"
+                ) from exc
+            try:
+                return db.approve_approval(
+                    conn, approval_id, assertion.credential_id,
+                    assertion.signature, sign_count,
+                )
+            except db.ApprovalNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except db.ApprovalExpired as exc:
+                raise HTTPException(status_code=410, detail=str(exc)) from exc
+            except db.ApprovalConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/approvals/{approval_id}/revoke")
+    def post_approval_revoke(
+        request: Request, approval_id: str, body: RevokeIn
+    ) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            try:
+                return db.revoke_approval(
+                    conn, approval_id, body.credential_id, reason=body.reason
+                )
+            except db.ApprovalNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except db.ApprovalConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/approvals/{approval_id}/attempt", status_code=201)
+    def post_approval_attempt(
+        request: Request, approval_id: str, body: AttemptIn
+    ) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            try:
+                return db.consume_approval(
+                    conn,
+                    approval_id,
+                    worker=body.worker,
+                    claim_name=body.claim_name,
+                    revision=body.revision,
+                    note=body.note,
+                )
+            except db.ApprovalNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except db.ApprovalExpired as exc:
+                raise HTTPException(status_code=410, detail=str(exc)) from exc
+            except db.ApprovalConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @api.post("/approvals/{approval_id}/attempt/{attempt_id}/finish")
+    def post_approval_attempt_finish(
+        request: Request, approval_id: str, attempt_id: str, body: AttemptFinishIn
+    ) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            try:
+                return db.finish_attempt(
+                    conn, approval_id, attempt_id, body.state, note=body.note
+                )
+            except db.ApprovalNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except db.ApprovalConflict as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     # ---- presence -------------------------------------------------------

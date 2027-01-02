@@ -6,6 +6,7 @@ One file, WAL mode, no daemons. All timestamps for expiries are epoch seconds
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -36,6 +37,18 @@ class CursorRegression(Exception):
 
 class CursorOutOfRange(Exception):
     """A cursor update points past the newest message in its channel."""
+
+
+class ApprovalNotFound(Exception):
+    """No approval (or attempt) with that id exists."""
+
+
+class ApprovalConflict(Exception):
+    """The approval is not in a state where the request may proceed."""
+
+
+class ApprovalExpired(Exception):
+    """The approval's validity window has passed."""
 
 
 # Largest value SQLite's INTEGER (and a Python int binding) accepts. The API
@@ -139,6 +152,55 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_type_id ON events(type, id);
 CREATE INDEX IF NOT EXISTS idx_events_to_agent_id ON events(to_agent, id);
+CREATE TABLE IF NOT EXISTS approval_credentials (
+    credential_id TEXT PRIMARY KEY,
+    label TEXT,
+    public_key TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY,
+    instance TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    revision TEXT,
+    params TEXT NOT NULL DEFAULT '{{}}',
+    executor TEXT,
+    channel TEXT,
+    requested_by TEXT NOT NULL,
+    challenge TEXT NOT NULL UNIQUE,
+    rp_id TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    credential_id TEXT,
+    signature TEXT,
+    sign_count INTEGER,
+    used_at TEXT,
+    attempt_id TEXT,
+    revoked_at TEXT,
+    revoke_reason TEXT,
+    revoke_requested_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_expires ON approvals(expires_at);
+-- The single-use guarantee lives here, not in worker code: one attempt row per
+-- approval, whatever the caller does.
+CREATE TABLE IF NOT EXISTS approval_attempts (
+    id TEXT PRIMARY KEY,
+    approval_id TEXT NOT NULL REFERENCES approvals(id),
+    worker TEXT NOT NULL,
+    claim_name TEXT,
+    revision TEXT,
+    state TEXT NOT NULL CHECK (state IN ('started', 'done', 'failed', 'unknown')),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    note TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_attempts_one
+    ON approval_attempts(approval_id);
 """
 
 
@@ -748,6 +810,450 @@ def set_agent(
         raise
     row = conn.execute("SELECT * FROM agents WHERE agent = ?", (agent,)).fetchone()
     return _agent_view(row, time.time())
+
+
+# --------------------------------------------------------------------------
+# approvals (#28)
+# --------------------------------------------------------------------------
+#
+# The approval ledger is deliberately separate from claims. A claim says who
+# may act *now*; an approval says a human authorized *this* action once, and
+# consumption is permanent: claim expiry or a worker crash never restores it.
+# Everything below is advisory until the approval surface is isolated from
+# the agent-writable workspace - the board performs no side effects itself.
+
+APPROVAL_ATTEMPT_STATES = ("started", "done", "failed", "unknown")
+
+
+def _credential_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "credential_id": row["credential_id"],
+        "label": row["label"],
+        "alg": "ES256",
+        "sign_count": row["sign_count"],
+        "created_at": row["created_at"],
+        "last_used_at": row["last_used_at"],
+    }
+
+
+def _approval_state(row: sqlite3.Row, now: float) -> str:
+    if row["revoked_at"] is not None:
+        return "revoked"
+    if row["used_at"] is not None:
+        return "consumed"
+    if row["approved_at"] is not None:
+        return "expired" if row["expires_at"] <= now else "approved"
+    return "expired" if row["expires_at"] <= now else "pending"
+
+
+def _attempt_view(conn: sqlite3.Connection, row: sqlite3.Row, now: float) -> dict[str, Any]:
+    """One attempt, with the derived outcome the stored state cannot know.
+
+    ``started`` plus a claim that is gone or expired reads as ``unknown``:
+    nobody can prove the action did or did not run, so it is never retried
+    automatically - only a fresh approval allows another attempt.
+    """
+    display = row["state"]
+    if row["state"] == "started" and row["claim_name"]:
+        claim = conn.execute(
+            "SELECT expires_at FROM claims WHERE name = ?", (row["claim_name"],)
+        ).fetchone()
+        if claim is None or claim["expires_at"] <= now:
+            display = "unknown"
+    return {
+        "id": row["id"],
+        "approval_id": row["approval_id"],
+        "worker": row["worker"],
+        "claim_name": row["claim_name"],
+        "revision": row["revision"],
+        "state": row["state"],
+        "display_state": display,
+        "derived_unknown": display != row["state"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "note": row["note"],
+    }
+
+
+def _approval_view(
+    conn: sqlite3.Connection, row: sqlite3.Row, now: float | None = None
+) -> dict[str, Any]:
+    now = time.time() if now is None else now
+    attempts = [
+        _attempt_view(conn, attempt, now)
+        for attempt in conn.execute(
+            "SELECT * FROM approval_attempts WHERE approval_id = ? ORDER BY started_at",
+            (row["id"],),
+        )
+    ]
+    return {
+        "id": row["id"],
+        "state": _approval_state(row, now),
+        "instance": row["instance"],
+        "action": row["action"],
+        "target": row["target"],
+        "revision": row["revision"],
+        "params": json.loads(row["params"]),
+        "executor": row["executor"],
+        "channel": row["channel"],
+        "requested_by": row["requested_by"],
+        "challenge": row["challenge"],
+        "rp_id": row["rp_id"],
+        "origin": row["origin"],
+        "expires_at": row["expires_at"],
+        "expires_in": max(0.0, round(row["expires_at"] - now, 3)),
+        "created_at": row["created_at"],
+        "approved_at": row["approved_at"],
+        "credential_id": row["credential_id"],
+        "used_at": row["used_at"],
+        "attempt_id": row["attempt_id"],
+        "revoked_at": row["revoked_at"],
+        "revoke_reason": row["revoke_reason"],
+        "attempts": attempts,
+    }
+
+
+def enroll_credential(
+    conn: sqlite3.Connection,
+    credential_id: str,
+    public_key: dict[str, str],
+    label: str | None = None,
+) -> dict[str, Any]:
+    """Register an authenticator's public key. Ids are immutable once stored."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM approval_credentials WHERE credential_id = ?", (credential_id,)
+        ).fetchone()
+        if row is not None:
+            raise ApprovalConflict(f"credential {credential_id!r} is already enrolled")
+        created = utcnow_iso()
+        conn.execute(
+            "INSERT INTO approval_credentials(credential_id, label, public_key, sign_count,"
+            " created_at) VALUES (?, ?, ?, 0, ?)",
+            (credential_id, label, json.dumps(public_key), created),
+        )
+        record_event(
+            conn,
+            type="approval_credential_enrolled",
+            agent="board",
+            body=json.dumps({"credential_id": credential_id, "label": label}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    row = conn.execute(
+        "SELECT * FROM approval_credentials WHERE credential_id = ?", (credential_id,)
+    ).fetchone()
+    return _credential_row(row)
+
+
+def get_credential(conn: sqlite3.Connection, credential_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM approval_credentials WHERE credential_id = ?", (credential_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return {**_credential_row(row), "public_key": json.loads(row["public_key"])}
+
+
+def list_credentials(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [
+        _credential_row(row)
+        for row in conn.execute("SELECT * FROM approval_credentials ORDER BY created_at")
+    ]
+
+
+def create_approval(
+    conn: sqlite3.Connection,
+    *,
+    instance: str,
+    action: str,
+    target: str,
+    revision: str | None,
+    params: dict[str, Any],
+    executor: str | None,
+    channel: str | None,
+    requested_by: str,
+    challenge: str,
+    rp_id: str,
+    origin: str,
+    ttl_s: float,
+) -> dict[str, Any]:
+    """Record one immutable approval request and return its preview.
+
+    Every material field is write-once: there is no update path, so an edit
+    necessarily means a new approval with a new challenge.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        now = time.time()
+        approval_id = secrets.token_hex(12)
+        conn.execute(
+            "INSERT INTO approvals(id, instance, action, target, revision, params, executor,"
+            " channel, requested_by, challenge, rp_id, origin, expires_at, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                approval_id, instance, action, target, revision,
+                json.dumps(params), executor, channel, requested_by, challenge,
+                rp_id, origin, now + ttl_s, utcnow_iso(),
+            ),
+        )
+        record_event(
+            conn,
+            type="approval_requested",
+            agent=requested_by,
+            channel=channel,
+            body=json.dumps({"approval_id": approval_id, "action": action, "target": target}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return get_approval(conn, approval_id)
+
+
+def get_approval_raw(conn: sqlite3.Connection, approval_id: str) -> sqlite3.Row | None:
+    """The stored row, for verification (challenge, origin, RP ID)."""
+    return conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+
+
+def get_approval(conn: sqlite3.Connection, approval_id: str) -> dict[str, Any]:
+    row = get_approval_raw(conn, approval_id)
+    if row is None:
+        raise ApprovalNotFound(f"no approval named {approval_id!r}")
+    return _approval_view(conn, row)
+
+
+def list_approvals(
+    conn: sqlite3.Connection, state: str | None = None, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Newest approvals first; ``state`` filters on the derived state."""
+    now = time.time()
+    views = []
+    for row in conn.execute("SELECT * FROM approvals ORDER BY created_at DESC, id"):
+        view = _approval_view(conn, row, now)
+        if state is None or view["state"] == state:
+            views.append(view)
+        if len(views) >= limit:
+            break
+    return views
+
+
+def approve_approval(
+    conn: sqlite3.Connection,
+    approval_id: str,
+    credential_id: str,
+    signature: str,
+    sign_count: int,
+) -> dict[str, Any]:
+    """Record a verified assertion. The caller verifies it first; this is the
+    atomic state check that makes a replay a 409, not a second approval."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        now = time.time()
+        row = get_approval_raw(conn, approval_id)
+        if row is None:
+            raise ApprovalNotFound(f"no approval named {approval_id!r}")
+        if row["revoked_at"] is not None:
+            raise ApprovalConflict("approval was revoked")
+        if row["used_at"] is not None:
+            raise ApprovalConflict("approval is already consumed")
+        if row["approved_at"] is not None:
+            raise ApprovalConflict("approval is already approved")
+        if row["expires_at"] <= now:
+            raise ApprovalExpired("approval has expired")
+        cur = conn.execute(
+            "UPDATE approvals SET approved_at = ?, credential_id = ?, signature = ?,"
+            " sign_count = ? WHERE id = ? AND approved_at IS NULL AND revoked_at IS NULL",
+            (utcnow_iso(), credential_id, signature, sign_count, approval_id),
+        )
+        if cur.rowcount != 1:
+            raise ApprovalConflict("approval is no longer pending")
+        # A counter of 0 from a passkey must not erase a stored one.
+        conn.execute(
+            "UPDATE approval_credentials SET sign_count = MAX(sign_count, ?),"
+            " last_used_at = ? WHERE credential_id = ?",
+            (sign_count, utcnow_iso(), credential_id),
+        )
+        record_event(
+            conn,
+            type="approval_approved",
+            agent=credential_id,
+            channel=row["channel"],
+            body=json.dumps({"approval_id": approval_id}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return get_approval(conn, approval_id)
+
+
+def revoke_approval(
+    conn: sqlite3.Connection,
+    approval_id: str,
+    credential_id: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Revoke an unconsumed approval.
+
+    An approved approval may only be revoked by the credential that approved
+    it. A consumed approval is never revoked: the caller is told execution may
+    already have started, and the record stays as it is.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = get_approval_raw(conn, approval_id)
+        if row is None:
+            raise ApprovalNotFound(f"no approval named {approval_id!r}")
+        if row["revoked_at"] is not None:
+            raise ApprovalConflict("approval is already revoked")
+        if row["used_at"] is not None:
+            raise ApprovalConflict(
+                "approval was already consumed; execution may have started"
+            )
+        credential = conn.execute(
+            "SELECT * FROM approval_credentials WHERE credential_id = ?", (credential_id,)
+        ).fetchone()
+        if credential is None:
+            raise ApprovalConflict(f"credential {credential_id!r} is not enrolled")
+        if row["approved_at"] is not None and row["credential_id"] != credential_id:
+            raise ApprovalConflict("only the approving credential may revoke")
+        cur = conn.execute(
+            "UPDATE approvals SET revoked_at = ?, revoke_reason = ?, revoke_requested_by = ?"
+            " WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL",
+            (utcnow_iso(), reason, credential_id, approval_id),
+        )
+        if cur.rowcount != 1:
+            raise ApprovalConflict("approval changed state during revoke")
+        record_event(
+            conn,
+            type="approval_revoked",
+            agent=credential_id,
+            channel=row["channel"],
+            body=json.dumps({"approval_id": approval_id, "reason": reason}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return get_approval(conn, approval_id)
+
+
+def consume_approval(
+    conn: sqlite3.Connection,
+    approval_id: str,
+    *,
+    worker: str,
+    claim_name: str | None = None,
+    revision: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Atomically spend an approval: insert its one attempt and mark it used.
+
+    Both rows commit together, so a crash cannot leave a spent approval
+    without an attempt row (or the reverse). The worker's claim is recorded
+    only - a live claim is never required, and its expiry never restores the
+    approval.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        now = time.time()
+        row = get_approval_raw(conn, approval_id)
+        if row is None:
+            raise ApprovalNotFound(f"no approval named {approval_id!r}")
+        if row["revoked_at"] is not None:
+            raise ApprovalConflict("approval was revoked")
+        if row["approved_at"] is None:
+            raise ApprovalConflict("approval is not approved")
+        if row["used_at"] is not None:
+            raise ApprovalConflict(
+                f"approval is already consumed by attempt {row['attempt_id']}"
+            )
+        if row["expires_at"] <= now:
+            raise ApprovalExpired("approval has expired")
+        if row["executor"] is not None and worker != row["executor"]:
+            raise ApprovalConflict(
+                f"approval is bound to executor {row['executor']!r}, not {worker!r}"
+            )
+        if row["revision"] is not None and revision != row["revision"]:
+            raise ApprovalConflict(
+                f"revision {revision!r} does not match the approved revision"
+            )
+        attempt_id = secrets.token_hex(12)
+        conn.execute(
+            "INSERT INTO approval_attempts(id, approval_id, worker, claim_name, revision,"
+            " state, started_at, note) VALUES (?, ?, ?, ?, ?, 'started', ?, ?)",
+            (attempt_id, approval_id, worker, claim_name, revision, utcnow_iso(), note),
+        )
+        cur = conn.execute(
+            "UPDATE approvals SET used_at = ?, attempt_id = ? WHERE id = ? AND used_at IS NULL",
+            (utcnow_iso(), attempt_id, approval_id),
+        )
+        if cur.rowcount != 1:
+            raise ApprovalConflict("approval was consumed by another worker")
+        record_event(
+            conn,
+            type="approval_attempt_started",
+            agent=worker,
+            channel=row["channel"],
+            body=json.dumps(
+                {"approval_id": approval_id, "attempt_id": attempt_id, "claim": claim_name}
+            ),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return get_approval(conn, approval_id)
+
+
+def finish_attempt(
+    conn: sqlite3.Connection,
+    approval_id: str,
+    attempt_id: str,
+    state: str,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Record the outcome of a started attempt. One way only: no reopen."""
+    if state not in APPROVAL_ATTEMPT_STATES or state == "started":
+        raise ValueError(f"state must be one of done, failed, unknown")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM approval_attempts WHERE id = ? AND approval_id = ?",
+            (attempt_id, approval_id),
+        ).fetchone()
+        if row is None:
+            raise ApprovalNotFound(f"no attempt {attempt_id!r} for approval {approval_id!r}")
+        if row["state"] != "started":
+            raise ApprovalConflict(f"attempt is already {row['state']!r}")
+        conn.execute(
+            "UPDATE approval_attempts SET state = ?, finished_at = ?,"
+            " note = COALESCE(?, note) WHERE id = ? AND state = 'started'",
+            (state, utcnow_iso(), note, attempt_id),
+        )
+        record_event(
+            conn,
+            type="approval_attempt_finished",
+            agent=row["worker"],
+            body=json.dumps(
+                {"approval_id": approval_id, "attempt_id": attempt_id, "state": state}
+            ),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return get_approval(conn, approval_id)
 
 
 # --------------------------------------------------------------------------
