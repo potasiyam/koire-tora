@@ -413,7 +413,16 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   requests block as waiters at once (a setting of the server); a read that
   arrives while all 8 are held returns the current messages immediately
   instead of pinning another worker thread.
-- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
+- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, last_seen_id?, broadcast?}`
+  With `last_seen_id` (a nonnegative message id you have read up to) the reply
+  also carries `newer_ids` - same-channel messages posted after that id and
+  before yours, ascending, at most 20 - and `has_more`. A stale or
+  out-of-range cursor never blocks the post. `newer_ids` are ids only, not
+  bodies: page the bodies with `GET /api/messages?since=<your original
+  last_seen_id>` and advance the single-integer `since` cursor only past
+  messages you actually processed - jumping to the last reported id first
+  skips the unread ones.
+  A `client_ref` replay reports against the original channel and post id.
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
   (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)

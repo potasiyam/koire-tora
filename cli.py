@@ -34,6 +34,13 @@ def _wait_seconds(value: str) -> int:
     return seconds
 
 
+def _nonnegative_id(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("last-seen-id must be a nonnegative message id")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -46,6 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--ref", action="append", default=[])
     post.add_argument("--status")
     post.add_argument("--client-ref")
+    post.add_argument("--last-seen-id", type=_nonnegative_id,
+                      help="report same-channel posts AFTER this id and before yours "
+                           "as newer_ids (the reply also gets has_more)")
     post.add_argument("--broadcast", action="store_true",
                       help="allow @all in the body to mean the whole channel")
 
@@ -159,6 +169,8 @@ def _tool_request(args):
             for name in ("status", "client_ref"):
                 if (value := getattr(args, name)) is not None:
                     payload[name] = value
+            if args.last_seen_id is not None:
+                payload["last_seen_id"] = args.last_seen_id
             if args.broadcast:
                 payload["broadcast"] = True
             return "POST", "/api/messages", payload
