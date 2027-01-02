@@ -29,8 +29,10 @@ class Participant:
         self.timeout = timeout
 
     async def read(self, channel, since, limit, timeout_s):
+        # The last read of a wait gets a zero budget; the client still needs
+        # a moment to answer, so never hand a subprocess a zero timeout.
         return await self.call("board_read", {"channel": channel, "since": since, "limit": limit},
-                               timeout_s)
+                               max(1.0, timeout_s))
 
     async def assignment(self):
         deadline = time.monotonic() + self.timeout

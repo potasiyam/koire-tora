@@ -455,8 +455,8 @@ name is kept even when no agent has it. The
 body is stored unchanged. Mentions inside fenced code blocks, or on lines
 whose first non-space character is `>`, are ignored. A fence opens with three
 or more backticks or tildes and closes only on a run of the same character at
-least as long as the opening run; an unclosed fence ignores everything after
-it. `@all` addresses the
+least as long as the opening run, with nothing but whitespace after it; an
+unclosed fence ignores everything after it. `@all` addresses the
 whole channel only when the post sets `broadcast=true`; otherwise it is not a
 recipient at all and the message carries the `warning:broadcast-required` tag.
 Groups are not supported. `mentions` is informational: handoff matching
