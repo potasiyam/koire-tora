@@ -4,12 +4,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import secrets
 import sys
 import urllib.parse
 from pathlib import Path
 
-from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, _token, handoff_index, http_timeout, note_handoff, open_from_index, poll_messages, wait_claim, wait_reply
+from board_client import (ClaimNameError, LONGPOLL_CAP_S, REPLY_STATUSES,
+                          _call, _token, canonical_claim_name, claim_release_path,
+                          handoff_index, http_timeout, note_handoff, open_from_index,
+                          poll_messages, wait_claim, wait_reply)
 
 STATUSES = REPLY_STATUSES
 # Mirrors db.AGENT_STATES for CLI usage errors; the server validates too.
@@ -172,13 +176,13 @@ def _tool_request(args):
             params = {"since_id": args.since_id, "limit": args.limit}
             return "GET", "/api/events?" + urllib.parse.urlencode(params)
         case "claim_acquire":
+            name = canonical_claim_name(args.name, base=os.getcwd())
             return "POST", "/api/claims", {
-                "name": args.name, "owner": args.owner, "ttl_s": args.ttl_s, "note": args.note,
+                "name": name, "owner": args.owner, "ttl_s": args.ttl_s, "note": args.note,
             }
         case "claim_release":
-            name = urllib.parse.quote(args.name, safe="")
-            owner = urllib.parse.quote(args.owner, safe="")
-            return "DELETE", f"/api/claims/{name}?owner={owner}"
+            name = canonical_claim_name(args.name, base=os.getcwd())
+            return "DELETE", claim_release_path(name, args.owner)
         case "claim_list":
             return "GET", "/api/claims"
         case "presence_set":
@@ -388,35 +392,54 @@ async def _doctor(args):
     return {"local": local, "participants": participants}, 0 if success else 1
 
 
-def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+def _dispatch(args) -> tuple[object, int]:
+    """Run one command and return its decoded result with an explicit exit code."""
     if args.command == "doctor":
-        result, code = asyncio.run(_doctor(args))
-        print(json.dumps(result))
-        return code
+        return asyncio.run(_doctor(args))
     if args.command == "wait":
         result = asyncio.run(wait_reply(
             _read, args.channel, args.ref, args.author, args.status, args.since, args.timeout,
             recipient=args.to, observe=args.observe, blocking=True,
         ))
         if result is None:
-            print(json.dumps({"error": "timeout"}))
-            return 3
-    elif args.command == "board_read" and args.wait:
+            return {"error": "timeout"}, 3
+        return result, 0
+    if args.command == "board_read" and args.wait:
         # The HTTP timeout must outlast the server-side wait.
-        result = json.loads(_call(*_tool_request(args),
-                                  timeout_s=http_timeout(_longpoll_wait(args.wait))))
-    elif args.command == "claim_acquire" and args.wait_s:
-        result = asyncio.run(wait_claim(
+        return json.loads(_call(*_tool_request(args),
+                                timeout_s=http_timeout(_longpoll_wait(args.wait)))), 0
+    if args.command == "claim_acquire" and args.wait_s:
+        # The acquire sends the canonical key, and claims are stored under it,
+        # so the holder lookup must match on that same key - not the raw alias.
+        key = canonical_claim_name(args.name, base=os.getcwd())
+        return asyncio.run(wait_claim(
             lambda: json.loads(_call(*_tool_request(args))),
             lambda: json.loads(_call("GET", "/api/claims")),
-            args.name, args.owner, args.wait_s,
-        ))
-    elif args.command == "pending":
-        result = _pending(args.channel, args.agent)
-    else:
-        result = json.loads(_call(*_tool_request(args)))
+            key, args.owner, args.wait_s,
+        )), 0
+    if args.command == "claim_release":
+        method, path, *rest = _tool_request(args)
+        result = json.loads(_call(method, path, *rest))
+        legacy = claim_release_path(args.name, args.owner)
+        if isinstance(result, dict) and result.get("error") == 404 and path != legacy:
+            # A claim acquired before normalization lives under its exact key;
+            # releasing it must still work (openspec add-file-claim-keys).
+            result = json.loads(_call("DELETE", legacy))
+        return result, 0
+    if args.command == "pending":
+        return _pending(args.channel, args.agent), 0
+    return json.loads(_call(*_tool_request(args))), 0
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result, code = _dispatch(args)
+    except ClaimNameError as exc:
+        result, code = {"error": "invalid_claim", "detail": str(exc)}, 1
     print(json.dumps(result))
+    if code:
+        return code
     return int(isinstance(result, dict) and "error" in result)
 
 

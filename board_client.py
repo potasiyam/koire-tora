@@ -7,6 +7,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Collection
 from pathlib import Path
@@ -24,6 +25,60 @@ LONGPOLL_CAP_S = 25
 # The wait spec (openspec add-mcp-wait) gives each read at least 1 s to answer,
 # so a reply wait may end about a second after its deadline - not later.
 REPLY_WAIT_ALLOWANCE_S = 1.0
+# Explicit file-claim keys are ``file:<path>``. The board caps a claim name at
+# 200 characters (app.ClaimIn.name), so a longer canonical key is refused here
+# instead of being truncated into a different file's key.
+FILE_CLAIM_PREFIX = "file:"
+CLAIM_NAME_MAX = 200
+
+
+class ClaimNameError(ValueError):
+    """An explicit ``file:`` claim key cannot be turned into one canonical key."""
+
+
+def canonical_claim_name(name: str, base: str | os.PathLike[str] | None = None) -> str:
+    """Canonicalize an explicit ``file:`` claim key; every other key is unchanged.
+
+    ``file:<path>`` becomes ``file:<absolute real path>``: ``~`` is expanded, a
+    relative path is joined to ``base``, existing symlinks are resolved and the
+    absolute path is normalized even when its final component does not exist
+    yet. Case is preserved as the filesystem reports it - keys are never
+    case-folded - so the shared-filesystem assumption is that every client
+    resolves paths on the same machine.
+
+    ``base`` is required for a relative path. The CLI passes its working
+    directory; an MCP server may start elsewhere, so its tools take an explicit
+    absolute base. Ordinary keys (no ``file:`` prefix) pass through untouched.
+
+    Raises ClaimNameError for an empty path, a relative path without an
+    absolute base, or a canonical key over CLAIM_NAME_MAX characters.
+    """
+    if not name.startswith(FILE_CLAIM_PREFIX):
+        return name
+    raw = name[len(FILE_CLAIM_PREFIX):]
+    if not raw:
+        raise ClaimNameError("file: claim key needs a path")
+    path = Path(os.path.expanduser(raw))
+    if path.drive and not path.is_absolute():
+        raise ClaimNameError(f"file: path {raw!r} is drive-relative; use an absolute path")
+    if not path.is_absolute():
+        if base is None:
+            raise ClaimNameError(f"relative file: path {raw!r} needs a base directory")
+        if not Path(base).is_absolute():
+            raise ClaimNameError(f"base directory {str(base)!r} must be absolute")
+        path = Path(base) / path
+    canonical = FILE_CLAIM_PREFIX + str(path.resolve())
+    if len(canonical) > CLAIM_NAME_MAX:
+        raise ClaimNameError(
+            f"file: claim key is {len(canonical)} characters; the board limit is {CLAIM_NAME_MAX}"
+        )
+    return canonical
+
+
+def claim_release_path(name: str, owner: str) -> str:
+    """The REST path that releases one claim; spaces and slashes are quoted."""
+    return (f"/api/claims/{urllib.parse.quote(name, safe='')}"
+            f"?owner={urllib.parse.quote(owner, safe='')}")
 
 
 def http_timeout(wait_s: float, budget_s: float | None = None) -> float:
