@@ -16,6 +16,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -35,10 +36,15 @@ def b64url_encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
+_B64URL_ALPHABET = re.compile(r"[A-Za-z0-9_-]*")
+
+
 def b64url_decode(value: str) -> bytes:
     """Strict base64url: padding optional, any other character rejected."""
     if not isinstance(value, str):
         raise ApprovalVerificationError("expected a base64url string")
+    if _B64URL_ALPHABET.fullmatch(value) is None:
+        raise ApprovalVerificationError("invalid base64url value")
     padded = value + "=" * (-len(value) % 4)
     try:
         return base64.urlsafe_b64decode(padded.encode("ascii"))
@@ -86,7 +92,10 @@ def _cbor_item(raw: bytes, offset: int):
         for _ in range(arg):
             key, offset = _cbor_item(raw, offset)
             value, offset = _cbor_item(raw, offset)
-            result[key] = value
+            try:
+                result[key] = value
+            except TypeError as exc:  # an unhashable map key (e.g. a nested map)
+                raise ApprovalVerificationError("unsupported CBOR map key") from exc
         return result, offset
     raise ApprovalVerificationError("unsupported CBOR type")
 
@@ -97,7 +106,10 @@ def parse_cose_key(raw: bytes) -> dict:
     Only EC2 / ES256 / P-256 is accepted: the board verifies one algorithm,
     and accepting more would widen the verifier for no gain.
     """
-    key, offset = _cbor_item(raw, 0)
+    try:
+        key, offset = _cbor_item(raw, 0)
+    except RecursionError as exc:  # deeply nested CBOR
+        raise ApprovalVerificationError("COSE key is nested too deeply") from exc
     if offset != len(raw) or not isinstance(key, dict):
         raise ApprovalVerificationError("invalid COSE key")
     if key.get(1) != 2:
@@ -170,6 +182,8 @@ def verify_assertion(
         raise ApprovalVerificationError("challenge does not match this approval")
     if client_data.get("origin") != expected_origin:
         raise ApprovalVerificationError("origin does not match the board origin")
+    if client_data.get("crossOrigin") is True:
+        raise ApprovalVerificationError("cross-origin assertions are not accepted")
 
     auth_data = b64url_decode(authenticator_data)
     if len(auth_data) < 37:
