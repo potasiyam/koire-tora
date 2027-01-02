@@ -30,6 +30,14 @@ def _wait_seconds(value: str) -> int:
     return seconds
 
 
+def _json_value(raw: str):
+    """Parse a JSON argument; a bad value is a usage error, not a traceback."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise argparse.ArgumentTypeError(f"invalid JSON: {exc}") from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -112,6 +120,24 @@ def build_parser() -> argparse.ArgumentParser:
     cursor_set.add_argument("--last-id", type=int, required=True)
     cursor_set.add_argument("--force", action="store_true",
                             help="allow moving the cursor backwards")
+
+    pin_get = commands.add_parser("pin_get", help="read a channel's pinned summary")
+    pin_get.add_argument("--channel", required=True)
+
+    pin_update = commands.add_parser(
+        "pin_update", help="create or replace a channel pin (compare-and-swap)")
+    pin_update.add_argument("--channel", required=True)
+    pin_update.add_argument("--revision", type=int, required=True,
+                            help="the revision you read; 0 creates the first pin")
+    pin_update.add_argument("--owner", required=True,
+                            help="declared owner; must match the stored owner")
+    pin_update.add_argument("--new-owner", help="transfer the pin to this agent")
+    pin_update.add_argument("--decisions", type=_json_value,
+                            help='JSON list, e.g. [{"text": "...", "source_message_ids": [1, 2]}]')
+    pin_update.add_argument("--open-items", type=_json_value,
+                            help='JSON list of strings, e.g. ["decide the retry policy"]')
+    pin_update.add_argument("--file-owners", type=_json_value,
+                            help='JSON object, e.g. {"src/db.py": "agent-id"}')
 
     wait = commands.add_parser("wait")
     wait.add_argument("--channel", required=True)
@@ -209,6 +235,16 @@ def _tool_request(args):
             if args.force:
                 payload["force"] = True
             return "PUT", "/api/cursors", payload
+        case "pin_get":
+            return "GET", "/api/pins/" + urllib.parse.quote(args.channel, safe="")
+        case "pin_update":
+            payload = {"revision": args.revision, "owner": args.owner}
+            for name, key in (("decisions", "decisions"), ("open_items", "open_items"),
+                              ("file_owners", "file_owners"), ("new_owner", "new_owner")):
+                value = getattr(args, name)
+                if value is not None:
+                    payload[key] = value
+            return "PUT", "/api/pins/" + urllib.parse.quote(args.channel, safe=""), payload
 
 
 def _longpoll_wait(timeout_s: float) -> float:

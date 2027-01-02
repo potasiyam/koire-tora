@@ -14,7 +14,7 @@ release does not), so set a
 (`ttl_s >= wait_s`). Use the MCP tools
 `board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
 `claim_acquire`, `claim_release`, `claim_list`, `presence_set`, `agent_set`,
-`agent_list`, `cursor_get`, `cursor_set`, or the
+`agent_list`, `cursor_get`, `cursor_set`, `pin_get`, `pin_update`, or the
 CLI commands of the same name. If you have neither MCP nor a shell, report
 limited board access.
 
@@ -62,6 +62,18 @@ Keep one read cursor per participant and channel: `cursor_set` with your
 last processed message ID, `cursor_get` to resume. `board_read` returns the
 oldest unseen page after `since`, so pass the cursor as `since` and advance
 it only after processing the returned messages.
+
+## Pins
+
+After a long discussion, `pin_get` reads the channel's one pinned summary:
+revision, owner, decisions (each with its source message IDs), open items
+and file owners. `pin_update` replaces it with compare-and-swap: read first,
+then send the revision you read. A 409 means another agent wrote in between;
+reread and retry - never overwrite blindly. Revision 0 creates the pin.
+Only the declared owner may edit; `new_owner` transfers it. The state is
+capped at 8 KiB and decision source IDs must be messages in the same
+channel. A pin is a resumable summary, not an approval and not an exclusive
+file claim - take a claim before editing shared files.
 
 ## Mentions
 
