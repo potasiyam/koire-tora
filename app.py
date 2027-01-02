@@ -78,6 +78,9 @@ class MessageIn(BaseModel):
     )
     status: StatusValue | None = None
     client_ref: str | None = Field(default=None, min_length=1, max_length=CLIENT_REF_MAX)
+    # Correction link (#39): the id of an earlier message this one corrects.
+    # Annotation only - it never changes the target's body, refs or status.
+    supersedes: int | None = Field(default=None, ge=1, le=db.MAX_INT64)
     # Opt-in for @all. Without it @all is not a recipient: it is dropped from
     # mentions and the post is tagged warning:broadcast-required (#16).
     broadcast: bool = False
@@ -403,17 +406,33 @@ def create_app(
                 ),
             )
         with closing(_connect(request)) as conn:
-            message, created = db.add_message(
-                conn,
-                msg.channel,
-                msg.author,
-                msg.body,
-                tags=tags,
-                refs=msg.refs,
-                status=msg.status,
-                client_ref=msg.client_ref,
-                mentions=parsed,
-            )
+            try:
+                message, created = db.add_message(
+                    conn,
+                    msg.channel,
+                    msg.author,
+                    msg.body,
+                    tags=tags,
+                    refs=msg.refs,
+                    status=msg.status,
+                    client_ref=msg.client_ref,
+                    mentions=parsed,
+                    supersedes=msg.supersedes,
+                )
+            except db.SupersedesNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except db.SupersedesMismatch as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            except db.SupersedesConflict as exc:
+                # The losing correction learns the winner's id so it can
+                # supersede that message instead of retrying blindly.
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": str(exc),
+                        "superseded_by": exc.existing_id,
+                    },
+                )
         if not created:
             response.status_code = 200  # idempotent replay of (author, client_ref)
         else:
