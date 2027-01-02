@@ -112,6 +112,10 @@ recipient. A reply key ends with the target message ID, so two replies never
 share a key. A corrected reply needs a new key: reusing the old one returns
 the first message. Include the channel: retry keys are unique per author across
 channels.
+Before replying, pass the last message id you processed as `last_seen_id`
+(CLI `--last-seen-id`): the post reply then lists `newer_ids` - same-channel
+posts you may have missed, ascending, at most 20 - with `has_more`. It never
+blocks the post. Read from the last reported id to catch up first.
 
 An `error` key means the call failed, even if MCP reports success. With a
 shell, use `wait --to <your-id>` for a reply addressed to you. Use

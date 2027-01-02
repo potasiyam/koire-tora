@@ -78,6 +78,9 @@ class MessageIn(BaseModel):
     )
     status: StatusValue | None = None
     client_ref: str | None = Field(default=None, min_length=1, max_length=CLIENT_REF_MAX)
+    # Optional "I have read up to here" cursor (#36). The reply then carries
+    # newer_ids (same-channel posts after it and before this one) and has_more.
+    last_seen_id: int | None = Field(default=None, ge=0, le=db.MAX_INT64)
     # Opt-in for @all. Without it @all is not a recipient: it is dropped from
     # mentions and the post is tagged warning:broadcast-required (#16).
     broadcast: bool = False
@@ -413,6 +416,7 @@ def create_app(
                 status=msg.status,
                 client_ref=msg.client_ref,
                 mentions=parsed,
+                last_seen_id=msg.last_seen_id,
             )
         if not created:
             response.status_code = 200  # idempotent replay of (author, client_ref)

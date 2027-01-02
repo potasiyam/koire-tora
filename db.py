@@ -239,6 +239,29 @@ def _message_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+# Cap on the crossed-post report (#36): the ids a writer missed are a hint to
+# read, not a page of messages, so a long gap cannot bloat every reply.
+NEWER_IDS_LIMIT = 20
+
+
+def _newer_ids(
+    conn: sqlite3.Connection, channel: str, cursor: int, upper: int
+) -> tuple[list[int], bool]:
+    """Same-channel ids in ``(cursor, upper)``, ascending, capped.
+
+    Returns ``(ids, has_more)``: at most NEWER_IDS_LIMIT ids, and ``has_more``
+    when more exist than were returned. Uses the (channel, id) index; selects
+    ids only, never bodies, and writes nothing.
+    """
+    rows = conn.execute(
+        "SELECT id FROM messages WHERE channel = ? AND id > ? AND id < ?"
+        " ORDER BY id ASC LIMIT ?",
+        (channel, cursor, upper, NEWER_IDS_LIMIT + 1),
+    ).fetchall()
+    ids = [row["id"] for row in rows]
+    return ids[:NEWER_IDS_LIMIT], len(ids) > NEWER_IDS_LIMIT
+
+
 def add_message(
     conn: sqlite3.Connection,
     channel: str,
@@ -249,6 +272,7 @@ def add_message(
     status: str | None = None,
     client_ref: str | None = None,
     mentions: list[str] | None = None,
+    last_seen_id: int | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Store a message and its ``message_posted`` event in one transaction.
 
@@ -257,6 +281,14 @@ def add_message(
     ``created=False`` and no second event is written (design decision 6).
     ``BEGIN IMMEDIATE`` serializes the check-and-insert, so a replay racing the
     original cannot duplicate either row.
+
+    ``last_seen_id`` is an optional nonnegative "I have read up to here"
+    cursor (#36). When given, the reply carries ``newer_ids`` (same-channel
+    messages posted after the cursor and before this one, ascending, at most
+    NEWER_IDS_LIMIT) and ``has_more``. A stale or out-of-range cursor never
+    blocks the post; it only changes the report. A ``client_ref`` replay
+    reports against the original channel and post id, so it returns the same
+    report as the first call.
     """
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -266,8 +298,14 @@ def add_message(
                 (author, client_ref),
             ).fetchone()
             if row is not None:
+                message = _message_row(row)
+                if last_seen_id is not None:
+                    newer, has_more = _newer_ids(
+                        conn, row["channel"], last_seen_id, row["id"]
+                    )
+                    message["newer_ids"], message["has_more"] = newer, has_more
                 conn.execute("ROLLBACK")
-                return _message_row(row), False
+                return message, False
         conn.execute(
             "INSERT OR IGNORE INTO channels(name, created_at) VALUES (?, ?)",
             (channel, utcnow_iso()),
@@ -297,13 +335,24 @@ def add_message(
             body=json.dumps({"message_id": msg_id}),
         )
         _renew_presence(conn, author)
+        # Report follows the insert inside the same write transaction (#36):
+        # another writer serialized on BEGIN IMMEDIATE is either fully before
+        # this post (and reported) or fully after (and unreportable), never
+        # half-visible.
+        newer: list[int] | None = None
+        has_more = False
+        if last_seen_id is not None:
+            newer, has_more = _newer_ids(conn, channel, last_seen_id, msg_id)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
     row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
-    return _message_row(row), True
+    message = _message_row(row)
+    if newer is not None:
+        message["newer_ids"], message["has_more"] = newer, has_more
+    return message, True
 
 
 def list_messages(

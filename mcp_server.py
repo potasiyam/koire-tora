@@ -36,6 +36,7 @@ def board_post(
     status: str | None = None,
     client_ref: str | None = None,
     broadcast: bool = False,
+    last_seen_id: int | None = None,
 ) -> str:
     """Post a message to a channel on the shared agent message board.
 
@@ -51,6 +52,12 @@ def board_post(
         is tagged warning:broadcast-required. The body is stored unchanged
         either way. Recipients named @name are always parsed from the body and
         returned as `mentions` on every read.
+    last_seen_id: optional nonnegative id you have already read up to. The
+        reply then carries `newer_ids` (same-channel messages posted after it
+        and before yours, ascending, at most 20) and `has_more`. A stale or
+        out-of-range cursor never blocks the post; use `newer_ids` as the
+        `since` of a board_read to page forward. Ignored on a client_ref
+        replay except that the report is computed against the original post.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}
@@ -60,6 +67,8 @@ def board_post(
         payload["client_ref"] = client_ref
     if broadcast:
         payload["broadcast"] = True
+    if last_seen_id is not None:
+        payload["last_seen_id"] = last_seen_id
     return _call("POST", "/api/messages", payload)
 
 
