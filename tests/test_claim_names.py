@@ -162,7 +162,11 @@ def test_cli_wait_polls_with_the_canonical_key(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(cli, "_call", fake_call)
     assert cli.main(["claim_acquire", "--name", "file:x.md", "--owner", "me", "--wait-s", "1"]) == 1
     assert calls[0] == ("GET", None)
-    assert calls[-1] == ("POST", {"name": key, "owner": "me", "ttl_s": 120, "note": None})
+    # Another owner holds the canonical key: poll only, and acquire exactly
+    # once, at the deadline - a POST per poll would spam conflict history.
+    posts = [call for call in calls if call[0] == "POST"]
+    assert posts == [("POST", {"name": key, "owner": "me", "ttl_s": 120, "note": None})]
+    assert calls[-1] == posts[0]
 
 
 def test_cli_release_uses_the_canonical_key_then_the_legacy_key(monkeypatch, capsys):

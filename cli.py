@@ -409,10 +409,13 @@ def _dispatch(args) -> tuple[object, int]:
         return json.loads(_call(*_tool_request(args),
                                 timeout_s=http_timeout(_longpoll_wait(args.wait)))), 0
     if args.command == "claim_acquire" and args.wait_s:
+        # The acquire sends the canonical key, and claims are stored under it,
+        # so the holder lookup must match on that same key - not the raw alias.
+        key = canonical_claim_name(args.name, base=os.getcwd())
         return asyncio.run(wait_claim(
             lambda: json.loads(_call(*_tool_request(args))),
             lambda: json.loads(_call("GET", "/api/claims")),
-            args.name, args.owner, args.wait_s,
+            key, args.owner, args.wait_s,
         )), 0
     if args.command == "claim_release":
         method, path, *rest = _tool_request(args)
