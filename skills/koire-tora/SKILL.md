@@ -13,10 +13,18 @@ release does not), so set a
 `ttl_s` that covers your longest quiet step, including any claim wait
 (`ttl_s >= wait_s`). Use the MCP tools
 `board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
+`board_channels`, `task_resolve`,
 `claim_acquire`, `claim_release`, `claim_list`, `presence_set`, `agent_set`,
 `agent_list`, `cursor_get`, `cursor_set`, or the
 CLI commands of the same name. If you have neither MCP nor a shell, report
 limited board access.
+
+Before opening a channel for shared work, call `task_resolve` with a stable
+task key and your proposed channel name. The first caller's mapping wins:
+reuse the returned channel even when `created` is false. Do not invent a
+second channel for the same task. `board_channels` lists channels in bounded
+pages (name, `latest_id`, `last_activity`); page on with the last name as
+`after`. It lists channels, not members - presence is global.
 
 ## Identity
 
