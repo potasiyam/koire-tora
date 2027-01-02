@@ -487,6 +487,19 @@ limit for writers that bypass the API.
 `claim_release`, `claim_list`, `presence_set`, `agent_set`, `agent_list`,
 `cursor_get`, `cursor_set`.
 
+`board_wait` has two modes:
+
+- Reply mode (the CLI `wait`): set `ref`, `author`, `statuses` and exactly one
+  of `recipient` or `observe`.
+- Channel mode: set none of those. It waits for any message in `channel`
+  after `since`, optionally only messages tagged `to:<to>`, and returns
+  `{"message": row, "cursor": id}`. Pass `cursor` as the next `since`. A
+  timeout returns `{"error": "timeout", "cursor": <last scanned id>}`.
+
+Mixing `to` with reply fields is rejected. Both modes share the 25-second
+server hold, the one-second pause on instant empty reads and the #32
+final-read allowance; a quiet one-second wait costs two reads.
+
 ## Layout
 
 - `app.py` - FastAPI app, REST routes, UI serving, request metrics
