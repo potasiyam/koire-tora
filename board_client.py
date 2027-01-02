@@ -81,6 +81,23 @@ def claim_release_path(name: str, owner: str) -> str:
             f"?owner={urllib.parse.quote(owner, safe='')}")
 
 
+def channels_path(after: str | None = None, limit: int | None = None,
+                  compact: bool = False) -> str:
+    """The channel-discovery path (#38), shared by the CLI and MCP so they agree.
+
+    ``after`` pages by channel name (exclusive) and ``limit`` bounds the page;
+    omit both to ask for every channel.
+    """
+    params: dict[str, object] = {}
+    if after:
+        params["after"] = after
+    if limit is not None:
+        params["limit"] = limit
+    if compact:
+        params["compact"] = "true"
+    return "/api/channels" + ("?" + urllib.parse.urlencode(params) if params else "")
+
+
 def http_timeout(wait_s: float, budget_s: float | None = None) -> float:
     """HTTP timeout for one long-poll request: outlast the wait, bounded.
 

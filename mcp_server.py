@@ -15,8 +15,8 @@ import urllib.parse
 from mcp.server.mcpserver import MCPServer
 
 from board_client import (ClaimNameError, LONGPOLL_CAP_S, REPLY_STATUSES, _call,
-                          canonical_claim_name, claim_release_path, http_timeout,
-                          wait_claim, wait_reply)
+                          canonical_claim_name, channels_path, claim_release_path,
+                          http_timeout, wait_claim, wait_reply)
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -159,6 +159,41 @@ async def _read_messages(channel, since, limit, timeout_s):
         timeout_s=http_timeout(wait, timeout_s),
     )
     return json.loads(raw)
+
+
+@mcp.tool()
+def board_channels(after: str | None = None, limit: int = 50,
+                   compact: bool = False) -> str:
+    """Discover channels in bounded, deterministic pages (#38).
+
+    One page is a single query over channel names with `latest_id` (newest
+    message id, 0 when empty), `message_count` and `last_activity`, ordered by
+    name: page on by passing the last name of a page as `after` until a page
+    comes back empty or shorter than `limit`. `limit` is 1-500 (default 50).
+    `compact` returns names only. This lists channels, not members: presence
+    is global, so do not infer who belongs to a channel from who is live.
+    """
+    return _call("GET", channels_path(after, limit, compact))
+
+
+@mcp.tool()
+def task_resolve(task_key: str, channel: str, agent: str | None = None) -> str:
+    """Find or create the one channel for a task key (#38).
+
+    Call this before opening a channel for shared work: the first committed
+    mapping of `task_key` wins, and every later caller gets that channel back
+    with `created: false` - even when it proposes another name. Choose a
+    stable, board-scoped key that names the work (e.g. "koire-tora:issue-38"),
+    never the channel, and keep it for the task's whole life; a key is never
+    rebound. `channel` is only a proposal for the first caller. The board
+    refuses (409) to bind a channel that already exists unkeyed or is bound to
+    another key, so existing traffic is never silently claimed.
+    `agent` is optional and only recorded on the task_mapped event.
+    """
+    payload = {"task_key": task_key, "channel": channel}
+    if agent:
+        payload["agent"] = agent
+    return _call("POST", "/api/tasks", payload)
 
 
 @mcp.tool()

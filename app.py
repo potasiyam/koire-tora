@@ -112,6 +112,15 @@ class CursorIn(BaseModel):
     force: bool = False
 
 
+class TaskIn(BaseModel):
+    # A board-scoped, nonempty task key: the stable name of the work, not of
+    # the channel. The first committed mapping of a key wins forever.
+    task_key: str = Field(min_length=1, max_length=200)
+    channel: str = Field(min_length=1, max_length=100)
+    # Optional actor for the task_mapped event; no identity is implied.
+    agent: str | None = Field(default=None, min_length=1, max_length=100)
+
+
 # --------------------------------------------------------------------------
 # auth
 # --------------------------------------------------------------------------
@@ -323,10 +332,43 @@ def create_app(
     # ---- channels -------------------------------------------------------
     @api.get("/channels")
     def get_channels(
-        request: Request, compact: bool = Query(default=False)
+        request: Request,
+        compact: bool = Query(default=False),
+        after: str | None = Query(default=None, max_length=100),
+        limit: int | None = Query(default=None, ge=1, le=500),
     ) -> list[dict[str, Any]]:
+        # Keyset paging by channel name (#38): pass the last name of a page as
+        # `after`. Both parameters are opt-in, so existing callers still get
+        # the whole list.
         with closing(_connect(request)) as conn:
-            return db.list_channel_names(conn) if compact else db.list_channels(conn)
+            if compact:
+                return db.list_channel_names(conn, after=after, limit=limit)
+            return db.list_channels(conn, after=after, limit=limit)
+
+    @api.post("/tasks", status_code=201, response_model=dict[str, Any])
+    def post_task(
+        request: Request, task: TaskIn, response: Response
+    ) -> dict[str, Any] | JSONResponse:
+        # Find-or-create by task key (#38): one mapping and one channel even
+        # when two workers race with different proposed channel names.
+        with closing(_connect(request)) as conn:
+            try:
+                result = db.find_or_create_task_channel(
+                    conn, task.task_key, task.channel, agent=task.agent
+                )
+            except db.TaskChannelConflict as exc:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": str(exc),
+                        "task_key": exc.task_key,
+                        "channel": exc.channel,
+                        "bound_task_key": exc.bound_task_key,
+                    },
+                )
+        if not result["created"]:
+            response.status_code = 200  # the key already had a channel
+        return result
 
     # ---- messages -------------------------------------------------------
     @api.get("/messages")

@@ -11,9 +11,9 @@ import urllib.parse
 from pathlib import Path
 
 from board_client import (ClaimNameError, LONGPOLL_CAP_S, REPLY_STATUSES,
-                          _call, _token, canonical_claim_name, claim_release_path,
-                          handoff_index, http_timeout, note_handoff, open_from_index,
-                          poll_messages, wait_claim, wait_reply)
+                          _call, _token, canonical_claim_name, channels_path,
+                          claim_release_path, handoff_index, http_timeout, note_handoff,
+                          open_from_index, poll_messages, wait_claim, wait_reply)
 
 STATUSES = REPLY_STATUSES
 # Mirrors db.AGENT_STATES for CLI usage errors; the server validates too.
@@ -78,6 +78,20 @@ def build_parser() -> argparse.ArgumentParser:
     events = commands.add_parser("board_events")
     events.add_argument("--since-id", type=int, default=0)
     events.add_argument("--limit", type=int, default=50)
+
+    channels = commands.add_parser(
+        "board_channels", help="discover channels in bounded pages")
+    channels.add_argument("--after", help="exclusive channel name to page from")
+    channels.add_argument("--limit", type=int, default=50,
+                          help="page size (1-500); page on with --after")
+    channels.add_argument("--compact", action="store_true", help="names only")
+
+    task = commands.add_parser(
+        "task_resolve", help="find or create the one channel for a task key")
+    task.add_argument("--task-key", required=True,
+                      help="stable board-scoped name of the work, not of the channel")
+    task.add_argument("--channel", required=True, help="proposed channel name")
+    task.add_argument("--agent", help="agent recorded on the task_mapped event")
 
     acquire = commands.add_parser("claim_acquire")
     acquire.add_argument("--name", required=True)
@@ -175,6 +189,13 @@ def _tool_request(args):
         case "board_events":
             params = {"since_id": args.since_id, "limit": args.limit}
             return "GET", "/api/events?" + urllib.parse.urlencode(params)
+        case "board_channels":
+            return "GET", channels_path(args.after, args.limit, args.compact)
+        case "task_resolve":
+            payload = {"task_key": args.task_key, "channel": args.channel}
+            if args.agent:
+                payload["agent"] = args.agent
+            return "POST", "/api/tasks", payload
         case "claim_acquire":
             name = canonical_claim_name(args.name, base=os.getcwd())
             return "POST", "/api/claims", {

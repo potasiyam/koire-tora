@@ -38,6 +38,19 @@ class CursorOutOfRange(Exception):
     """A cursor update points past the newest message in its channel."""
 
 
+class TaskChannelConflict(Exception):
+    """A task key or channel cannot be mapped without rebinding existing traffic."""
+
+    def __init__(
+        self, message: str, task_key: str | None = None, channel: str | None = None,
+        bound_task_key: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.task_key = task_key
+        self.channel = channel
+        self.bound_task_key = bound_task_key
+
+
 # Largest value SQLite's INTEGER (and a Python int binding) accepts. The API
 # bounds every id-shaped parameter with it: a larger value raises OverflowError
 # deep in the driver, which would surface as a 500.
@@ -78,6 +91,16 @@ AGENT_STATE_CHECK = "state IN ({})".format(", ".join(f"'{s}'" for s in AGENT_STA
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS channels (
     name TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+-- Task-keyed channels (#38). One channel per task key and one key per
+-- channel, enforced by the two unique constraints, so two workers opening a
+-- channel for the same task converge on the first committed mapping. Rows are
+-- never deleted or rebound: an unkeyed channel can never silently become a
+-- task's channel.
+CREATE TABLE IF NOT EXISTS task_channels (
+    task_key TEXT PRIMARY KEY,
+    channel TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -363,20 +386,109 @@ def list_history(
     return result
 
 
-def list_channels(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        """
+def list_channels(
+    conn: sqlite3.Connection, after: str | None = None, limit: int | None = None
+) -> list[dict[str, Any]]:
+    """Channels with their newest message id and last activity, oldest name first.
+
+    One aggregate query for the whole page: no message bodies and no per-channel
+    loop. ``after`` is an exclusive channel name (keyset paging) and ``limit``
+    bounds the page; the total order on the unique name makes paging
+    deterministic, and channels sharing a last-activity time still order by
+    name. An empty channel reports ``message_count`` 0, ``last_id`` 0 and its
+    own creation time as ``last_activity``.
+    """
+    sql = """
         SELECT c.name, c.created_at, COUNT(m.id) AS message_count,
-               COALESCE(MAX(m.id), 0) AS last_id
+               COALESCE(MAX(m.id), 0) AS last_id,
+               COALESCE(MAX(m.created_at), c.created_at) AS last_activity
         FROM channels c LEFT JOIN messages m ON m.channel = c.name
-        GROUP BY c.name ORDER BY c.name
-        """
-    )
-    return [dict(r) for r in rows]
+    """
+    params: list[Any] = []
+    if after:
+        sql += " WHERE c.name > ?"
+        params.append(after)
+    sql += " GROUP BY c.name ORDER BY c.name"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return [dict(r) for r in conn.execute(sql, params)]
 
 
-def list_channel_names(conn: sqlite3.Connection) -> list[dict[str, str]]:
-    return [dict(r) for r in conn.execute("SELECT name FROM channels ORDER BY name")]
+def list_channel_names(
+    conn: sqlite3.Connection, after: str | None = None, limit: int | None = None
+) -> list[dict[str, str]]:
+    sql = "SELECT name FROM channels"
+    params: list[Any] = []
+    if after:
+        sql += " WHERE name > ?"
+        params.append(after)
+    sql += " ORDER BY name"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return [dict(r) for r in conn.execute(sql, params)]
+
+
+def find_or_create_task_channel(
+    conn: sqlite3.Connection, task_key: str, channel: str, agent: str | None = None
+) -> dict[str, Any]:
+    """Resolve one task key to one channel, creating both exactly once.
+
+    Returns ``{task_key, channel, created, created_at}``. The first committed
+    mapping wins: a later call for the same key returns that channel with
+    ``created=False`` even when it proposes a different name, and creates
+    nothing for its proposal. ``BEGIN IMMEDIATE`` serializes the check-and-
+    insert, so two racing connections leave one mapping and one channel.
+
+    Raises TaskChannelConflict instead of rebinding existing traffic: when the
+    proposed channel is already bound to another key, or already exists as an
+    unkeyed channel (its messages are not this task's).
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM task_channels WHERE task_key = ?", (task_key,)
+        ).fetchone()
+        if row is not None:
+            conn.execute("ROLLBACK")
+            return {"task_key": task_key, "channel": row["channel"],
+                    "created": False, "created_at": row["created_at"]}
+        bound = conn.execute(
+            "SELECT task_key FROM task_channels WHERE channel = ?", (channel,)
+        ).fetchone()
+        if bound is not None:
+            conn.execute("ROLLBACK")
+            raise TaskChannelConflict(
+                f"channel {channel!r} is already bound to task key {bound['task_key']!r}",
+                task_key=task_key, channel=channel, bound_task_key=bound["task_key"],
+            )
+        if conn.execute("SELECT 1 FROM channels WHERE name = ?", (channel,)).fetchone():
+            conn.execute("ROLLBACK")
+            raise TaskChannelConflict(
+                f"channel {channel!r} already exists and is not bound to a task key;"
+                " pick a new channel name",
+                task_key=task_key, channel=channel,
+            )
+        now = utcnow_iso()
+        conn.execute("INSERT INTO channels(name, created_at) VALUES (?, ?)", (channel, now))
+        conn.execute(
+            "INSERT INTO task_channels(task_key, channel, created_at) VALUES (?, ?, ?)",
+            (task_key, channel, now),
+        )
+        record_event(
+            conn,
+            type="task_mapped",
+            agent=agent or "board",
+            channel=channel,
+            body=json.dumps({"task_key": task_key}),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return {"task_key": task_key, "channel": channel, "created": True, "created_at": now}
 
 
 # --------------------------------------------------------------------------
