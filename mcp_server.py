@@ -14,7 +14,9 @@ import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, http_timeout, wait_claim, wait_reply
+from board_client import (ClaimNameError, LONGPOLL_CAP_S, REPLY_STATUSES, _call,
+                          canonical_claim_name, claim_release_path, http_timeout,
+                          wait_claim, wait_reply)
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -197,7 +199,7 @@ def board_events(since_id: int = 0, limit: int = 50) -> str:
 
 @mcp.tool()
 async def claim_acquire(name: str, owner: str, ttl_s: int = 120, note: str | None = None,
-                        wait_s: int = 0) -> str:
+                        wait_s: int = 0, base: str | None = None) -> str:
     """Acquire an exclusive named claim (e.g. 'gpu', 'build'). Fails if someone else holds it.
 
     wait_s: seconds (0-300, default 0) to wait for a held claim to be released.
@@ -207,27 +209,47 @@ async def claim_acquire(name: str, owner: str, ttl_s: int = 120, note: str | Non
         MCP if your host stops long tool calls. A cancelled wait cannot abort
         an acquire request already in flight, so the claim may be taken with
         nobody using it; it then lapses at its TTL.
+    base: absolute directory used to resolve a relative `file:` claim name.
+        This server may start in another directory, so pass it explicitly;
+        the CLI uses its own working directory. Other names ignore it.
     """
     if not 0 <= wait_s <= 300:
         return json.dumps({"error": "wait_s must be between 0 and 300"})
-    payload = {"name": name, "owner": owner, "ttl_s": ttl_s, "note": note}
+    try:
+        key = canonical_claim_name(name, base=base)
+    except ClaimNameError as exc:
+        return json.dumps({"error": "invalid_claim", "detail": str(exc)})
+    payload = {"name": key, "owner": owner, "ttl_s": ttl_s, "note": note}
     if wait_s == 0:
         return await asyncio.to_thread(_call, "POST", "/api/claims", payload)
     result = await wait_claim(
         lambda: json.loads(_call("POST", "/api/claims", payload)),
         lambda: json.loads(_call("GET", "/api/claims")),
-        name, owner, wait_s,
+        key, owner, wait_s,
     )
     return json.dumps(result, ensure_ascii=False)
 
 
 @mcp.tool()
-def claim_release(name: str, owner: str) -> str:
-    """Release a claim you own."""
-    return _call(
-        "DELETE",
-        f"/api/claims/{urllib.parse.quote(name, safe='')}?owner={urllib.parse.quote(owner, safe='')}",
-    )
+def claim_release(name: str, owner: str, base: str | None = None) -> str:
+    """Release a claim you own.
+
+    base: absolute directory used to resolve a relative `file:` claim name
+        (see claim_acquire). A claim stored under its exact legacy key before
+        normalization is still released when the canonical key has none.
+    """
+    try:
+        key = canonical_claim_name(name, base=base)
+    except ClaimNameError as exc:
+        return json.dumps({"error": "invalid_claim", "detail": str(exc)})
+    path = claim_release_path(key, owner)
+    result = _call("DELETE", path)
+    legacy = claim_release_path(name, owner)
+    reply = json.loads(result)
+    # An empty body decodes to null, so guard before treating it as a mapping.
+    if isinstance(reply, dict) and reply.get("error") == 404 and legacy != path:
+        result = _call("DELETE", legacy)
+    return result
 
 
 @mcp.tool()

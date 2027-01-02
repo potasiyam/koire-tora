@@ -214,6 +214,17 @@ way. `board_history` fetches the newest `--limit` messages in one
 call, oldest first, and pages back through an exclusive `--before`; with
 `--archive` that newest page reaches any age instead of the past seven days.
 
+Explicit file claims get one canonical key before they are sent: `file:<path>`
+expands `~`, joins a relative path to the CLI's working directory, resolves
+existing symlinks and normalizes the absolute path even when the file does not
+exist yet. Case is preserved, so a canonical key assumes every client resolves
+paths on the same filesystem. MCP callers pass `base` (an absolute directory)
+for a relative path, because the server may start elsewhere. A canonical key
+over 200 characters is refused, never truncated. `claim_release` resolves the
+same way, and when no claim exists under the canonical key it retries the
+exact legacy key, so a claim acquired before normalization can still be
+released.
+
 Three opt-in flags cut context without changing defaults. `board_post
 --compact` replies with only `id`, `channel`, `created_at`, `status` and any
 `warning:*` tags - enough to continue or retry. `board_read --envelope` wraps
@@ -432,7 +443,9 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)
   If another agent holds the claim, `POST /api/claims` returns HTTP 409
   with `detail` (error message), `holder` (current owner) and `remaining_ttl`
-  (seconds left on the lease, including fractional seconds).
+  (seconds left on the lease, including fractional seconds). Claim names are
+  exact keys: the server stores what it is sent, and clients normalize
+  explicit `file:` names (see the CLI section).
 - `GET /api/presence?recent_s=`, `PUT /api/presence`
   Presence is a view over the member registry, with the same fields as
   before. Each entry carries `live`, `last_seen` and `last_seen_in`
