@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import shutil
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import db  # noqa: E402
+import approvals  # noqa: E402
 from app import create_app  # noqa: E402
 
 ORIGIN = "http://localhost:8765"
@@ -71,13 +73,14 @@ def assertion(
     sign_count: int = 1,
     client_challenge: str | None = None,
     client_origin: str | None = None,
+    cross_origin: bool = False,
 ) -> dict[str, str]:
     client_data = json.dumps(
         {
             "type": "webauthn.get",
             "challenge": client_challenge if client_challenge is not None else challenge,
             "origin": client_origin if client_origin is not None else origin,
-            "crossOrigin": False,
+            "crossOrigin": cross_origin,
         }
     ).encode("utf-8")
     auth_data = (
@@ -164,8 +167,9 @@ def test_preview_is_immutable_and_challenge_is_instance_bound(board):
 
     assert first["state"] == "pending"
     assert first["challenge"] != second["challenge"]
-    # The challenge embeds the board instance id, so it cannot be replayed
-    # against a copy of the database elsewhere.
+    # The challenge embeds the board instance id, and approve rejects rows
+    # created by another instance, so it cannot be replayed against a copy
+    # of the database elsewhere (a full data-dir copy shares the id).
     instance = client.app.state.instance_id
     decoded = base64.urlsafe_b64decode(first["challenge"] + "=" * (-len(first["challenge"]) % 4))
     assert decoded.decode().startswith(instance + ".")
@@ -183,6 +187,51 @@ def test_preview_is_immutable_and_challenge_is_instance_bound(board):
     assert client.get(f"/api/approvals/{first['id']}", headers=auth(token)).json()[
         "state"
     ] == "pending"
+
+
+def test_approval_copied_to_another_instance_is_rejected(board, tmp_path):
+    client, token = board
+    key = make_key()
+    enroll(client, token, key)
+    approval = request_approval(client, token)
+
+    # A second board gets the copied database but its own instance id.
+    other = create_app(tmp_path / "other", approval_origin=ORIGIN, approval_rp_id=RP_ID)
+    other_client = TestClient(other)
+    other_token = (tmp_path / "other" / "token.txt").read_text(encoding="utf-8").strip()
+    shutil.copyfile(client.app.state.db_path, other.state.db_path)
+    assert other.state.instance_id != client.app.state.instance_id
+
+    # The stored challenge still matches, but the row was made by another board.
+    r = other_client.post(
+        f"/api/approvals/{approval['id']}/approve",
+        json=assertion(key, approval["challenge"]),
+        headers=auth(other_token),
+    )
+    assert r.status_code == 409 and "another board instance" in r.json()["detail"]
+    # The original board still approves it.
+    r = client.post(
+        f"/api/approvals/{approval['id']}/approve",
+        json=assertion(key, approval["challenge"]),
+        headers=auth(token),
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_base64url_decode_is_strict():
+    assert approvals.b64url_decode(b64(b"abcd")) == b"abcd"
+    for bad in ("ab!cd", "a+b/", "ab cd", "abc$", "é"):
+        with pytest.raises(approvals.ApprovalVerificationError):
+            approvals.b64url_decode(bad)
+
+
+def test_cose_parser_rejects_crafted_cbor():
+    # A map used as a map key: unhashable, previously a TypeError (500).
+    with pytest.raises(approvals.ApprovalVerificationError):
+        approvals.parse_cose_key(bytes([0xA1, 0xA1, 0x01, 0x02, 0x03]))
+    # Deeply nested maps: previously a RecursionError (500).
+    with pytest.raises(approvals.ApprovalVerificationError):
+        approvals.parse_cose_key(b"\xa1" * 5000 + b"\x00\x00")
 
 
 def test_approve_with_assertion_then_replay_is_409(board):
@@ -221,6 +270,9 @@ def test_bad_assertions_are_rejected(board):
     # wrong origin
     r = approve(assertion(key, approval["challenge"], client_origin="http://evil.example"))
     assert r.status_code == 422 and "origin" in r.json()["detail"]
+    # cross-origin assertion (WebAuthn L3 recommends rejecting crossOrigin)
+    r = approve(assertion(key, approval["challenge"], cross_origin=True))
+    assert r.status_code == 422 and "cross-origin" in r.json()["detail"]
     # wrong RP ID hash
     r = approve(assertion(key, approval["challenge"], rp_id="other.example"))
     assert r.status_code == 422 and "RP ID" in r.json()["detail"]

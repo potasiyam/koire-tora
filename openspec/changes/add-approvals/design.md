@@ -40,8 +40,11 @@ with one bearer token, all as the same OS user.
    claim is gone or expired is displayed as `unknown` (derived at read time,
    the stored row is not rewritten). It needs a fresh approval to retry.
 5. **Challenge binds the instance.** The signed challenge embeds the board
-   instance id (a file in the data directory) and a random nonce, so an
-   assertion for one board is not valid against a copy of its database.
+   instance id (a file in the data directory) and a random nonce, and approve
+   rejects an approval whose stored instance is not the running board's, so
+   an assertion for one board is not accepted by a copy of its database. A
+   copy of the whole data directory (instance file included) still shares the
+   id: the binding is against a database copy, not a full data-dir clone.
 6. **One algorithm, checked strictly.** ES256 only; origin exact; RP ID hash
    from the RP ID stored on the approval; UP and UV required; sign counter
    regression rejected when both values are non-zero (passkeys may always

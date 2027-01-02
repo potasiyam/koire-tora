@@ -220,8 +220,10 @@ def ensure_token(data_dir: Path) -> str:
 def ensure_instance_id(data_dir: Path) -> str:
     """Stable id for this board database, created once in the data directory.
 
-    Approval challenges embed it, so an assertion signed for one board cannot
-    be replayed against a copy of its database running elsewhere.
+    Approval challenges embed it, and approve compares it with the row's
+    creator instance, so an assertion signed for one board is not accepted by
+    a copy of its database running elsewhere (a full data-directory copy
+    carries this file too).
     """
     instance_file = data_dir / "instance.txt"
     if instance_file.exists():
@@ -606,8 +608,10 @@ def create_app(
                 detail=f"approval params exceed {APPROVAL_PARAMS_MAX_BYTES} bytes",
             )
         instance = request.app.state.instance_id
-        # The board instance is inside the signed challenge: an assertion
-        # signed here is not valid for a copy of this database elsewhere.
+        # The board instance is inside the signed challenge, and approve
+        # rejects rows created by another instance: an assertion signed here
+        # is not valid against a copy of this database elsewhere (unless the
+        # whole data directory, instance.txt included, was copied).
         challenge = approvals.b64url_encode(
             f"{instance}.{secrets.token_urlsafe(32)}".encode("utf-8")
         )
@@ -653,6 +657,14 @@ def create_app(
             row = db.get_approval_raw(conn, approval_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="no such approval")
+            # A database copied elsewhere keeps the stored challenge, so the
+            # instance id embedded in it is not enough on its own: compare the
+            # row's creator instance with this board's before verifying.
+            if row["instance"] != request.app.state.instance_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail="approval belongs to another board instance",
+                )
             credential = db.get_credential(conn, assertion.credential_id)
             if credential is None:
                 raise HTTPException(status_code=404, detail="credential is not enrolled")
