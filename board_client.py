@@ -182,6 +182,27 @@ async def wait_reply(read, channel: str, ref: str, author: str, statuses: Collec
     return None
 
 
+async def wait_channel(read, channel: str, since: int, timeout_s: float, *,
+                       to: str | None = None, blocking: bool = False) -> dict:
+    """Poll an async, decoded read(channel, since, limit, timeout_s) for any message.
+
+    Returns ``{"message": row, "cursor": row["id"]}`` on the first message in
+    ``channel`` after ``since``; ``cursor`` is the resume position for the next
+    call. ``to`` keeps only messages carrying the exact ``to:<to>`` tag. On
+    timeout returns ``{"error": "timeout", "cursor": <last scanned id>}``, and a
+    board error is returned unchanged. ``blocking`` says the read callable
+    long-polls on the server.
+    """
+    last = since
+    async for message in poll_messages(read, channel, since, timeout_s, blocking=blocking):
+        if "error" in message:
+            return message
+        last = message["id"]
+        if to is None or f"to:{to}" in message.get("tags", []):
+            return {"message": message, "cursor": last}
+    return {"error": "timeout", "cursor": last}
+
+
 _TERMINAL = {"DONE", "BLOCKED", "NEEDS_HUMAN", "NACK"}
 
 

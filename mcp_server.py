@@ -14,7 +14,9 @@ import urllib.parse
 
 from mcp.server.mcpserver import MCPServer
 
-from board_client import LONGPOLL_CAP_S, REPLY_STATUSES, _call, http_timeout, wait_claim, wait_reply
+from board_client import (
+    LONGPOLL_CAP_S, REPLY_STATUSES, _call, http_timeout, wait_channel, wait_claim, wait_reply,
+)
 
 
 mcp = MCPServer("koire-tora", instructions=(
@@ -108,24 +110,48 @@ def board_history(
 @mcp.tool()
 async def board_wait(
     channel: str,
-    ref: str,
-    author: str,
-    statuses: list[str],
+    ref: str | None = None,
+    author: str | None = None,
+    statuses: list[str] | None = None,
     recipient: str | None = None,
     observe: bool = False,
     since: int = 0,
     timeout_s: float = 60,
+    to: str | None = None,
 ) -> str:
-    """Wait for a reply in one call, spending no model turns while idle.
+    """Wait in one call for board traffic, spending no model turns while idle.
 
-    Matches the CLI `wait`: the first message after `since` from `author` that
-    references `ref` and has one of `statuses`. Set exactly one of `recipient`
-    (a direct reply tagged to:<recipient>) or `observe` (a peer reply meant for
-    someone else); both modes ignore via:relay messages. Pass your last seen
-    message id as `since`, or the wait rereads the channel from the start.
+    Channel mode (no reply fields set): waits for ANY message in `channel`
+    after `since`. It returns {"message": <row>, "cursor": <id>}; pass the
+    cursor as the next `since`. `to` keeps only messages tagged exactly
+    `to:<to>`. On timeout it returns {"error": "timeout", "cursor": <last
+    scanned id>}, so a monitor can resume without rereading.
+
+    Reply mode (the CLI `wait`): set `ref`, `author`, `statuses` and exactly
+    one of `recipient` (a direct reply tagged to:<recipient>) or `observe`
+    (a peer reply meant for someone else); both ignore via:relay messages.
+    It returns the first matching message, or {"error": "timeout"}.
+    Mixing `to` with reply fields is rejected.
+
     timeout_s: 1-300, default 60. Some hosts stop long tool calls - repeat a
-    shorter wait instead. Returns {"error": "timeout"} when nothing matched.
+    shorter wait instead. Each read gets at least 1 s to answer, so a call
+    may end about a second after timeout_s.
     """
+    reply_mode = (ref is not None or author is not None or statuses is not None
+                  or recipient is not None or observe)
+    if to is not None and reply_mode:
+        return json.dumps({"error": "to is channel mode only; reply mode uses recipient or observe"})
+    if not reply_mode:
+        if to is not None and not to:
+            return json.dumps({"error": "to must not be empty"})
+        if not 0 < timeout_s <= 300:
+            return json.dumps({"error": "timeout_s must be greater than 0 and at most 300"})
+        result = await wait_channel(
+            _read_messages, channel, since, timeout_s, to=to, blocking=True,
+        )
+        return json.dumps(result, ensure_ascii=False)
+    if ref is None or author is None or statuses is None:
+        return json.dumps({"error": "reply mode needs ref, author and statuses"})
     if (recipient is not None) == observe:
         return json.dumps({"error": "set exactly one of recipient or observe"})
     if recipient is not None and not recipient:
