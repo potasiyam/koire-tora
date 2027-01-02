@@ -52,13 +52,17 @@ with one bearer token, all as the same OS user.
 7. **Revocation is a credential act.** The approving credential may revoke
    until consumption; after it, the answer is 409 "execution may have
    started" and the record is unchanged.
-8. **Advisory until the surface is trusted.** The token can still create
-   approvals and enroll keys; the verifier and ledger are in the same
-   workspace as the agents. Clients keep direct human confirmation.
+8. **Advisory until the surface is trusted.** The shared token can create
+   approvals and read them, but not enroll a key (that needs the separate
+   admin token) and not approve or revoke (both are signed assertions). The
+   verifier and ledger are still in the same workspace as the agents, so
+   clients keep direct human confirmation.
 
 ## Risks
 
-- A shared token can enroll a key. Mitigated only by the documented boundary
-  limitation, not by v1 code.
+- An admin token left unset disables enrollment (the safe default). An agent
+  that can read the operator's environment could still enroll a key; the gate
+  raises the bar from "any token holder" to "the operator's secret", it does
+  not replace isolating the approval surface.
 - WebAuthn origin defaults to `http://localhost:8765`; a board served
   elsewhere must set `KOIRE_TORA_ORIGIN`/`KOIRE_TORA_RP_ID`.

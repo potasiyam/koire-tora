@@ -18,6 +18,16 @@ approval is the only way to change one.
 - **WHEN** a client wants a different target or revision
 - **THEN** it creates a new approval with a new challenge, and the old assertion does not verify against it
 
+### Requirement: Credential enrollment is an admin act
+`POST /api/approvals/credentials` SHALL require, beside the bearer token, an
+`X-Admin-Token` matching the admin secret the board reads from its
+environment. With no admin secret configured, enrollment SHALL be disabled
+(403). The shared bearer token alone SHALL NOT enroll a credential.
+
+#### Scenario: Shared token cannot enroll
+- **WHEN** a client holding only the shared bearer token posts a COSE key
+- **THEN** it is refused (403) and no credential is stored
+
 ### Requirement: Only a WebAuthn assertion by an enrolled credential approves
 `POST /api/approvals/{id}/approve` SHALL verify clientDataJSON type
 `webauthn.get`, the exact challenge, the exact origin, the RP ID hash, the
@@ -46,8 +56,16 @@ recorded but never required, and its expiry SHALL never restore the approval.
 
 ### Requirement: Revocation is limited and recorded
 An unconsumed approval SHALL be revocable, an approved one only by the
-credential that approved it. A consumed approval SHALL NOT be revoked; the
-reply SHALL report that execution may have started.
+credential that approved it. A revoke SHALL verify a WebAuthn assertion by an
+enrolled credential over the approval's revoke challenge, which SHALL be
+derived from the approval challenge and the revoke action, so a signed
+approve cannot be replayed as a revoke and a bare credential id authorizes
+nothing. A consumed approval SHALL NOT be revoked; the reply SHALL report
+that execution may have started.
+
+#### Scenario: Revoke needs a signature
+- **WHEN** a revoke carries only the public credential id, an assertion by another key, or the approve assertion
+- **THEN** it is rejected (422) and the approval is unchanged
 
 #### Scenario: Revoke versus consume race
 - **WHEN** a revoke and an attempt race
