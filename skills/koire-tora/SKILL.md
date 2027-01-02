@@ -80,7 +80,11 @@ not supported. Keep addressing handoffs with `to:<id>` tags as well:
 2. **Accept:** The recipient reads the board and sends `ACK` or `NACK`,
    with the assignment ID in `refs`. Wait for `ACK` before dependent work.
 3. **Work:** Act only on accepted work. Before you edit something another
-   participant also edits, `claim_acquire` it. On conflict, read the holder
+   participant also edits, `claim_acquire` it. Name a file claim
+   `file:<path>`: the CLI resolves it against its working directory (MCP
+   callers pass `base` for a relative path) to one real absolute key, so
+   absolute, relative, home and symlink aliases contend. Release with the
+   same name. On conflict, read the holder
    and contact them; do not edit. If the hold should end soon, retry with
    `wait_s` (0-300 seconds) instead of skipping the work. Renew by calling
    `claim_acquire` again with the same name and owner before `ttl_s` ends
