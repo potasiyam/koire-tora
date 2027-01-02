@@ -140,6 +140,10 @@ async def board_wait(
     """
     reply_mode = (ref is not None or author is not None or statuses is not None
                   or recipient is not None or observe)
+    if not channel:
+        # An empty channel drops the channel filter in the read and turns a
+        # scoped wait into a global one, returning unrelated messages.
+        return json.dumps({"error": "channel must not be empty"})
     if to is not None and reply_mode:
         return json.dumps({"error": "to is channel mode only; reply mode uses recipient or observe"})
     if not reply_mode:

@@ -143,6 +143,30 @@ def test_channel_wait_rejects_an_empty_to_filter(monkeypatch):
     assert "error" in json.loads(run(mcp_server.board_wait("c", to="", timeout_s=1)))
 
 
+@pytest.mark.parametrize("kwargs", [
+    {},
+    {"ref": "1", "author": "a", "statuses": ["ACK"], "recipient": "me"},
+])
+def test_channel_wait_rejects_an_empty_channel(monkeypatch, kwargs):
+    # An empty channel would drop the filter and read every channel.
+    monkeypatch.setattr(mcp_server, "_call", no_request)
+    result = json.loads(run(mcp_server.board_wait("", since=17, timeout_s=1, **kwargs)))
+    assert result == {"error": "channel must not be empty"}
+
+
+def test_channel_mode_read_is_scoped_to_the_channel(monkeypatch, fake_clock):
+    paths = []
+
+    def call(method, path, body=None, **options):
+        paths.append(path)
+        return "[]"
+
+    monkeypatch.setattr(mcp_server, "_call", call)
+    run(mcp_server.board_wait(channel="koire-dev", since=17, timeout_s=1))
+    assert paths
+    assert all("channel=koire-dev" in path for path in paths)
+
+
 def test_reply_mode_timeout_shape_is_unchanged(monkeypatch):
     monkeypatch.setattr(mcp_server, "_call", lambda *a, **k: "[]")
     result = json.loads(run(mcp_server.board_wait(
