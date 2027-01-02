@@ -55,9 +55,12 @@ def board_post(
     last_seen_id: optional nonnegative id you have already read up to. The
         reply then carries `newer_ids` (same-channel messages posted after it
         and before yours, ascending, at most 20) and `has_more`. A stale or
-        out-of-range cursor never blocks the post; use `newer_ids` as the
-        `since` of a board_read to page forward. Ignored on a client_ref
-        replay except that the report is computed against the original post.
+        out-of-range cursor never blocks the post. `newer_ids` are ids only,
+        not bodies: page the bodies with board_read from your ORIGINAL
+        `last_seen_id`, and advance its `since` (a single integer) only past
+        messages you actually processed - jumping to the last reported id
+        first skips the unread ones. Ignored on a client_ref replay except
+        that the report is computed against the original post.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}

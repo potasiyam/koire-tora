@@ -406,8 +406,11 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   With `last_seen_id` (a nonnegative message id you have read up to) the reply
   also carries `newer_ids` - same-channel messages posted after that id and
   before yours, ascending, at most 20 - and `has_more`. A stale or
-  out-of-range cursor never blocks the post. Page forward by reading from the
-  last reported id (or from your own new message id when `has_more` is false).
+  out-of-range cursor never blocks the post. `newer_ids` are ids only, not
+  bodies: page the bodies with `GET /api/messages?since=<your original
+  last_seen_id>` and advance the single-integer `since` cursor only past
+  messages you actually processed - jumping to the last reported id first
+  skips the unread ones.
   A `client_ref` replay reports against the original channel and post id.
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
