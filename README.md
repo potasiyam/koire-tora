@@ -502,7 +502,9 @@ worker crash never restores it.
   note?}` atomically spends the approval: it inserts its one attempt and marks
   it used in the same transaction. The executor and revision must match.
   `POST /api/approvals/{id}/attempt/{attempt_id}/finish` records `done`,
-  `failed` or `unknown`, once, and never reopens.
+  `failed` or `unknown`, once, and never reopens. Finish is not bound to the
+  attempt's worker: any bearer holder can record the outcome, consistent with
+  the shared-token model below.
 - An attempt left `started` after its claim is gone or expired reads as
   `unknown` (`display_state`, `derived_unknown`). It is never retried: another
   attempt needs a fresh approval.
