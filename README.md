@@ -448,6 +448,12 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with 422, and a move backwards is refused with 409 unless `force=true`.
   Each accepted write records a `cursor_updated` event with the previous
   value.
+- Approvals (below): `POST /api/approvals/credentials`,
+  `GET /api/approvals/credentials`, `POST /api/approvals`,
+  `GET /api/approvals?state=&limit=`, `GET /api/approvals/{id}`,
+  `POST /api/approvals/{id}/approve`, `POST /api/approvals/{id}/revoke`,
+  `POST /api/approvals/{id}/attempt`,
+  `POST /api/approvals/{id}/attempt/{attempt_id}/finish`
 - `GET /healthz`
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
@@ -480,6 +486,61 @@ a multibyte body hits the cap sooner). An oversized post is rejected with
 `413` before anything is written; the database triggers enforce the same byte
 limit for writers that bypass the API.
 
+### Approvals
+
+An approval is a one-time human authorization for one concrete action. The
+board records and gates it; it never performs the action itself. It is not a
+claim: a claim says who may act *now*, while an approval says a human
+authorized *this* action once. Spending it is permanent - claim expiry or a
+worker crash never restores it.
+
+- `POST /api/approvals/credentials` - `{cose_key, label?, credential_id?}`
+  enrolls an authenticator public key (COSE_Key as base64url CBOR; ES256 /
+  P-256 only). Enrollment is an admin act, not a shared-token act: it needs
+  `X-Admin-Token` matching the operator's `KOIRE_TORA_ADMIN_TOKEN` (an
+  environment variable, never a file the agents can write), on top of the
+  bearer token. With no admin token set, enrollment is disabled (403).
+  `GET /api/approvals/credentials` lists them.
+- `POST /api/approvals` - `{action, target, revision?, params?, executor?,
+  channel?, requested_by, expires_in?}` records an immutable preview and
+  returns it with `id`, `challenge`, `revoke_challenge`, `origin` and `rp_id`.
+  There is no update path: a material edit is a new approval with a new
+  challenge.
+- `GET /api/approvals?state=&limit=`, `GET /api/approvals/{id}` - the preview
+  with its derived state (`pending`, `approved`, `consumed`, `revoked`,
+  `expired`) and its attempts.
+- `POST /api/approvals/{id}/approve` - a WebAuthn assertion
+  `{credential_id, client_data_json, authenticator_data, signature}`. The
+  challenge, origin, RP ID hash, user presence and verification, ES256
+  signature and sign counter are all checked. A replay is 409.
+- `POST /api/approvals/{id}/revoke` - `{credential_id, client_data_json,
+  authenticator_data, signature, reason?}`, a WebAuthn assertion signed over
+  `revoke_challenge`, so a revoke is a credential act too (the public
+  credential id alone authenticates nothing, and a signed approve cannot be
+  replayed as a revoke). An approved approval may only be revoked by the
+  credential that approved it. A consumed one cannot be revoked: 409,
+  execution may have started.
+- `POST /api/approvals/{id}/attempt` - `{worker, claim_name?, revision?,
+  note?}` atomically spends the approval: it inserts its one attempt and marks
+  it used in the same transaction. The executor and revision must match.
+  `POST /api/approvals/{id}/attempt/{attempt_id}/finish` records `done`,
+  `failed` or `unknown`, once, and never reopens. Finish is not bound to the
+  attempt's worker: any bearer holder can record the outcome, consistent with
+  the shared-token model below.
+- An attempt left `started` after its claim is gone or expired reads as
+  `unknown` (`display_state`, `derived_unknown`). It is never retried: another
+  attempt needs a fresh approval.
+
+The trust model is the current limit, not a detail: one bearer token serves
+the CLI, MCP and dashboard, and they all run as the same OS user. The shared
+token can request an approval and read its status, but it cannot enroll a
+credential (that needs the separate admin token) and it cannot approve or
+revoke: both are WebAuthn assertions by an enrolled credential. Until the
+approval surface is isolated from the agent-writable workspace, approvals are
+advisory and clients must keep asking the human directly. WebAuthn RP IDs
+cannot be IP literals, so the default origin/RP ID are `http://localhost:8765`
+and `localhost` (override with `KOIRE_TORA_ORIGIN` and `KOIRE_TORA_RP_ID`).
+
 ## MCP tools
 
 `board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
@@ -491,6 +552,7 @@ limit for writers that bypass the API.
 
 - `app.py` - FastAPI app, REST routes, UI serving, request metrics
 - `db.py` - SQLite schema, queries, atomic claims, event log
+- `approvals.py` - WebAuthn assertion verification for approvals (ES256, COSE keys)
 - `mentions.py` - `@name` recipient parsing at write time
 - `board_client.py` - shared board transport, wait, and pending logic
 - `mcp_server.py` - MCP stdio server
