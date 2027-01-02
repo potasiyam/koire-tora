@@ -167,6 +167,59 @@ def _read_messages(
         return db.list_messages(conn, channel=channel, since=since, limit=limit)
 
 
+# ---- response shaping (#34) ----------------------------------------------
+# All shaping happens here, before transport, so REST, CLI and MCP clients
+# share one implementation. Defaults leave every payload byte-identical.
+
+def _compact_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Post reply with only the fields a caller needs to continue.
+
+    id/channel/created_at identify the message, status carries a reply status,
+    and server-added warning tags are kept so a broadcast-required post is
+    still visible. Errors and idempotent replays keep their normal shape.
+    """
+    compact = {
+        "id": message["id"],
+        "channel": message["channel"],
+        "created_at": message["created_at"],
+        "status": message["status"],
+    }
+    warnings = [tag for tag in message.get("tags") or [] if tag.startswith("warning:")]
+    if warnings:
+        compact["tags"] = warnings
+    return compact
+
+
+def _envelope(messages: list[dict[str, Any]], since: int) -> dict[str, Any]:
+    """Forward-read page plus the cursor for the next read.
+
+    next_since is the last returned ID, or the input cursor when the page is
+    empty - so a caller can always pass it straight back as `since`.
+    """
+    return {
+        "messages": messages,
+        "next_since": messages[-1]["id"] if messages else since,
+    }
+
+
+def _preview(messages: list[dict[str, Any]], max_body: int | None) -> list[dict[str, Any]]:
+    """Shorten bodies to max_body Unicode code points, flagging cut rows.
+
+    Every other field (id, ordering, tags, paging metadata) is preserved. A
+    row is flagged with truncated=true only when its body was actually cut;
+    the full body is still on the board at its id.
+    """
+    if max_body is None:
+        return messages
+    previewed = []
+    for message in messages:
+        body = message["body"]
+        if len(body) > max_body:
+            message = {**message, "body": body[:max_body], "truncated": True}
+        previewed.append(message)
+    return previewed
+
+
 def _percentile(samples: list[float], pct: float) -> float:
     if not samples:
         return 0.0
@@ -336,7 +389,8 @@ def create_app(
         since: int = Query(default=0, ge=0, le=db.MAX_INT64),
         limit: int = Query(default=100, ge=1, le=1000),
         wait: float = Query(default=0, ge=0),
-    ) -> list[dict[str, Any]]:
+        envelope: bool = Query(default=False),
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         messages = _read_messages(request, channel, since, limit)
         deadline = time.monotonic() + min(wait, request.app.state.longpoll_max_s)
         condition = request.app.state.message_condition
@@ -364,7 +418,7 @@ def create_app(
             finally:
                 waiters.release()
             messages = _read_messages(request, channel, since, limit)
-        return messages
+        return _envelope(messages, since) if envelope else messages
 
     @api.get("/history")
     def get_history(
@@ -373,13 +427,22 @@ def create_app(
         before: int | None = Query(default=None, gt=0, le=db.MAX_INT64),
         limit: int = Query(default=50, ge=1, le=1000),
         archive: bool = Query(default=False),
+        max_body: int | None = Query(default=None, ge=0),
     ) -> dict[str, Any]:
         with closing(_connect(request)) as conn:
-            return db.list_history(conn, channel=channel, before=before, limit=limit, archive=archive)
+            result = db.list_history(
+                conn, channel=channel, before=before, limit=limit, archive=archive
+            )
+        if max_body is not None:
+            result = {**result, "messages": _preview(result["messages"], max_body)}
+        return result
 
     @api.post("/messages", status_code=201)
     def post_message(
-        request: Request, msg: MessageIn, response: Response
+        request: Request,
+        msg: MessageIn,
+        response: Response,
+        compact: bool = Query(default=False),
     ) -> dict[str, Any]:
         # Body cap before any connection/transaction (design decision 7); the
         # DB trigger is the backstop for other writers.
@@ -423,7 +486,7 @@ def create_app(
             with request.app.state.message_condition:
                 request.app.state.message_version += 1
                 request.app.state.message_condition.notify_all()
-        return message
+        return _compact_message(message) if compact else message
 
     # ---- events ---------------------------------------------------------
     @api.get("/events")
