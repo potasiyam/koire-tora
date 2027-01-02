@@ -824,6 +824,23 @@ def set_agent(
 
 APPROVAL_ATTEMPT_STATES = ("started", "done", "failed", "unknown")
 
+# A revoke is a credential act too: its assertion is signed over this prefix
+# plus the approval's own challenge.
+REVOKE_CHALLENGE_PREFIX = "revoke."
+
+
+def revoke_challenge(challenge: str) -> str:
+    """The challenge a revoke assertion must be signed over.
+
+    Derived, not stored: the approval challenge already carries a random
+    nonce and the board instance id, so the prefixed value is unique per
+    approval, is bound to this board, and cannot be replayed as an approve
+    (approve expects the bare challenge) or the other way round. Replay of a
+    revoke assertion is bounded by the state transition: once revoked, the
+    row is revoked and a second revoke is a 409.
+    """
+    return REVOKE_CHALLENGE_PREFIX + challenge
+
 
 def _credential_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
@@ -898,6 +915,7 @@ def _approval_view(
         "channel": row["channel"],
         "requested_by": row["requested_by"],
         "challenge": row["challenge"],
+        "revoke_challenge": revoke_challenge(row["challenge"]),
         "rp_id": row["rp_id"],
         "origin": row["origin"],
         "expires_at": row["expires_at"],
@@ -1098,9 +1116,15 @@ def revoke_approval(
     conn: sqlite3.Connection,
     approval_id: str,
     credential_id: str,
+    signature: str,
+    sign_count: int,
     reason: str | None = None,
 ) -> dict[str, Any]:
-    """Revoke an unconsumed approval.
+    """Revoke an unconsumed approval after the caller verified an assertion.
+
+    The caller proves first that ``credential_id`` signed
+    ``revoke_challenge(row["challenge"])``; this function is the atomic state
+    check, so a revoke and a consume still have exactly one winner.
 
     An approved approval may only be revoked by the credential that approved
     it. A consumed approval is never revoked: the caller is told execution may
@@ -1131,12 +1155,26 @@ def revoke_approval(
         )
         if cur.rowcount != 1:
             raise ApprovalConflict("approval changed state during revoke")
+        # Same rule as approve: a passkey that reports 0 never erases a stored
+        # counter.
+        conn.execute(
+            "UPDATE approval_credentials SET sign_count = MAX(sign_count, ?),"
+            " last_used_at = ? WHERE credential_id = ?",
+            (sign_count, utcnow_iso(), credential_id),
+        )
         record_event(
             conn,
             type="approval_revoked",
             agent=credential_id,
             channel=row["channel"],
-            body=json.dumps({"approval_id": approval_id, "reason": reason}),
+            body=json.dumps(
+                {
+                    "approval_id": approval_id,
+                    "reason": reason,
+                    "sign_count": sign_count,
+                    "signature": signature,
+                }
+            ),
         )
         conn.execute("COMMIT")
     except BaseException:

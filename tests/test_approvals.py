@@ -30,6 +30,8 @@ from app import create_app  # noqa: E402
 
 ORIGIN = "http://localhost:8765"
 RP_ID = "localhost"
+# The operator-supplied secret for approval-admin operations (enrollment).
+ADMIN = "admin-secret"
 
 
 # --------------------------------------------------------------------------
@@ -101,7 +103,9 @@ def assertion(
 @pytest.fixture()
 def board(tmp_path):
     data_dir = tmp_path / "data"
-    app = create_app(data_dir, approval_origin=ORIGIN, approval_rp_id=RP_ID)
+    app = create_app(
+        data_dir, approval_origin=ORIGIN, approval_rp_id=RP_ID, admin_token=ADMIN
+    )
     client = TestClient(app)
     token = (data_dir / "token.txt").read_text(encoding="utf-8").strip()
     return client, token
@@ -111,7 +115,7 @@ def enroll(client, token, key, credential_id="cred-1", label="test passkey"):
     r = client.post(
         "/api/approvals/credentials",
         json={"cose_key": cose_key(key), "credential_id": credential_id, "label": label},
-        headers=auth(token),
+        headers={**auth(token), "X-Admin-Token": ADMIN},
     )
     assert r.status_code == 201, r.text
     return r.json()
@@ -144,6 +148,31 @@ def approved_pair(client, token, **overrides):
     )
     assert r.status_code == 200, r.text
     return key, r.json()
+
+
+def revoke(
+    client,
+    token,
+    key,
+    approval,
+    *,
+    credential_id="cred-1",
+    reason=None,
+    challenge=None,
+    sign_count=10,
+):
+    """POST a revoke signed over the approval's revoke challenge."""
+    signed = assertion(
+        key,
+        challenge if challenge is not None else approval["revoke_challenge"],
+        credential_id=credential_id,
+        sign_count=sign_count,
+    )
+    return client.post(
+        f"/api/approvals/{approval['id']}/revoke",
+        json={**signed, "reason": reason},
+        headers=auth(token),
+    )
 
 
 def set_expired(client, approval_id: str) -> None:
@@ -474,18 +503,12 @@ def test_revoke_rules(board):
     enroll(client, token, other, credential_id="cred-2")
 
     # Only the approving credential may revoke an approved approval.
-    r = client.post(
-        f"/api/approvals/{approval['id']}/revoke",
-        json={"credential_id": "cred-2", "reason": "changed my mind"},
-        headers=auth(token),
+    r = revoke(
+        client, token, other, approval, credential_id="cred-2", reason="changed my mind"
     )
     assert r.status_code == 409 and "approving credential" in r.json()["detail"]
 
-    r = client.post(
-        f"/api/approvals/{approval['id']}/revoke",
-        json={"credential_id": "cred-1", "reason": "changed my mind"},
-        headers=auth(token),
-    )
+    r = revoke(client, token, key, approval, reason="changed my mind")
     assert r.status_code == 200 and r.json()["state"] == "revoked"
 
     # A revoked approval authorizes nothing.
@@ -497,19 +520,74 @@ def test_revoke_rules(board):
     assert r.status_code == 409 and "revoked" in r.json()["detail"]
 
 
-def test_revoke_after_consumption_reports_execution_may_have_started(board):
+def test_revoke_requires_a_signed_assertion(board):
     client, token = board
-    _, approval = approved_pair(client, token)
-    client.post(
-        f"/api/approvals/{approval['id']}/attempt",
-        json={"worker": "agent-a", "revision": "abc123"},
-        headers=auth(token),
-    )
+    key, approval = approved_pair(client, token)
+
+    # The public credential id authenticates nothing.
     r = client.post(
         f"/api/approvals/{approval['id']}/revoke",
         json={"credential_id": "cred-1"},
         headers=auth(token),
     )
+    assert r.status_code == 422
+    # A valid assertion by another key is not a revoke.
+    r = revoke(client, token, make_key(), approval)
+    assert r.status_code == 422 and "signature" in r.json()["detail"]
+    # The approve assertion cannot be replayed as a revoke.
+    r = revoke(client, token, key, approval, challenge=approval["challenge"])
+    assert r.status_code == 422 and "challenge" in r.json()["detail"]
+    # Nothing was revoked.
+    view = client.get(f"/api/approvals/{approval['id']}", headers=auth(token)).json()
+    assert view["state"] == "approved" and view["revoked_at"] is None
+
+
+def test_shared_token_cannot_enroll(board):
+    client, token = board
+    payload = {"cose_key": cose_key(make_key()), "credential_id": "cred-x"}
+
+    # The shared bearer token alone is not enough...
+    r = client.post("/api/approvals/credentials", json=payload, headers=auth(token))
+    assert r.status_code == 403 and "admin token" in r.json()["detail"]
+    # ...and neither is a wrong admin token.
+    r = client.post(
+        "/api/approvals/credentials",
+        json=payload,
+        headers={**auth(token), "X-Admin-Token": "not-the-admin-token"},
+    )
+    assert r.status_code == 403
+    # The admin token without the bearer token does not get in either.
+    r = client.post(
+        "/api/approvals/credentials",
+        json=payload,
+        headers={"X-Admin-Token": ADMIN},
+    )
+    assert r.status_code == 401
+    assert client.get("/api/approvals/credentials", headers=auth(token)).json() == []
+
+
+def test_enrollment_is_disabled_without_an_admin_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("KOIRE_TORA_ADMIN_TOKEN", raising=False)
+    data_dir = tmp_path / "data"
+    client = TestClient(create_app(data_dir, approval_origin=ORIGIN, approval_rp_id=RP_ID))
+    token = (data_dir / "token.txt").read_text(encoding="utf-8").strip()
+    r = client.post(
+        "/api/approvals/credentials",
+        json={"cose_key": cose_key(make_key())},
+        headers={**auth(token), "X-Admin-Token": ADMIN},
+    )
+    assert r.status_code == 403 and "disabled" in r.json()["detail"]
+
+
+def test_revoke_after_consumption_reports_execution_may_have_started(board):
+    client, token = board
+    key, approval = approved_pair(client, token)
+    client.post(
+        f"/api/approvals/{approval['id']}/attempt",
+        json={"worker": "agent-a", "revision": "abc123"},
+        headers=auth(token),
+    )
+    r = revoke(client, token, key, approval)
     assert r.status_code == 409
     assert "execution may have started" in r.json()["detail"]
     # The record is unchanged: still consumed, not revoked.
@@ -519,7 +597,7 @@ def test_revoke_after_consumption_reports_execution_may_have_started(board):
 
 def test_revoke_versus_consume_has_one_winner(board):
     client, token = board
-    _, approval = approved_pair(client, token)
+    key, approval = approved_pair(client, token)
     statuses: dict[str, int] = {}
     barrier = threading.Barrier(2)
 
@@ -531,15 +609,11 @@ def test_revoke_versus_consume_has_one_winner(board):
             headers=auth(token),
         ).status_code
 
-    def revoke():
+    def revoke_now():
         barrier.wait()
-        statuses["revoke"] = client.post(
-            f"/api/approvals/{approval['id']}/revoke",
-            json={"credential_id": "cred-1"},
-            headers=auth(token),
-        ).status_code
+        statuses["revoke"] = revoke(client, token, key, approval).status_code
 
-    threads = [threading.Thread(target=attempt), threading.Thread(target=revoke)]
+    threads = [threading.Thread(target=attempt), threading.Thread(target=revoke_now)]
     for t in threads:
         t.start()
     for t in threads:

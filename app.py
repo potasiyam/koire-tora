@@ -154,8 +154,9 @@ class AssertionIn(BaseModel):
     signature: str = Field(min_length=1, max_length=1024)
 
 
-class RevokeIn(BaseModel):
-    credential_id: str = Field(min_length=1, max_length=200)
+class RevokeIn(AssertionIn):
+    """A revoke: the same WebAuthn assertion, over the approval's revoke challenge."""
+
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -194,6 +195,32 @@ def require_token(
             status_code=401,
             detail="invalid bearer token",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def require_admin(
+    request: Request,
+    x_admin_token: str | None = Header(default=None),
+) -> None:
+    """A second, separate gate for the operations the shared token must not do.
+
+    The shared bearer token is handed to every agent, so it cannot authorize
+    enrolling a credential (which would let an agent mint the key that
+    approves its own actions). The admin token is supplied by the operator in
+    the environment - never from the data directory the agents can write -
+    and enrollment stays disabled when it is unset.
+    """
+    admin = request.app.state.admin_token
+    if not admin:
+        raise HTTPException(
+            status_code=403,
+            detail="credential enrollment is disabled: set KOIRE_TORA_ADMIN_TOKEN on the board host",
+        )
+    if not x_admin_token or not hmac.compare_digest(
+        x_admin_token.encode("utf-8"), admin.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=403, detail="admin token required for credential enrollment"
         )
 
 
@@ -349,6 +376,7 @@ def create_app(
     max_waiters: int = MAX_WAITERS,
     approval_origin: str | None = None,
     approval_rp_id: str | None = None,
+    admin_token: str | None = None,
 ) -> FastAPI:
     if data_dir is None:
         data_dir = (os.environ.get("KOIRE_TORA_DATA_DIR")
@@ -373,6 +401,13 @@ def create_app(
     ).rstrip("/")
     app.state.approval_rp_id = (
         approval_rp_id or os.environ.get("KOIRE_TORA_RP_ID") or DEFAULT_APPROVAL_RP_ID
+    )
+    # A separate secret for the approval-admin operations (credential
+    # enrollment). Deliberately env-only: a file in the data directory is
+    # writable by the same agents the gate is meant to stop.
+    app.state.admin_token = (
+        admin_token if admin_token is not None
+        else os.environ.get("KOIRE_TORA_ADMIN_TOKEN")
     )
     app.state.metrics = RequestMetrics(data_dir / "metrics.log", window_s=metrics_window_s)
     # Long-poll support (#16): a waiter blocks on this shared condition and a
@@ -572,7 +607,11 @@ def create_app(
     # workspace, every approval is advisory and clients must keep asking the
     # human directly.
 
-    @api.post("/approvals/credentials", status_code=201)
+    @api.post(
+        "/approvals/credentials",
+        status_code=201,
+        dependencies=[Depends(require_admin)],
+    )
     def post_approval_credential(
         request: Request, cred: CredentialIn
     ) -> dict[str, Any]:
@@ -700,9 +739,41 @@ def create_app(
         request: Request, approval_id: str, body: RevokeIn
     ) -> dict[str, Any]:
         with closing(_connect(request)) as conn:
+            row = db.get_approval_raw(conn, approval_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="no such approval")
+            # Same instance binding as approve: a copy of the database
+            # elsewhere must not accept an assertion signed for this board.
+            if row["instance"] != request.app.state.instance_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail="approval belongs to another board instance",
+                )
+            credential = db.get_credential(conn, body.credential_id)
+            if credential is None:
+                raise HTTPException(status_code=404, detail="credential is not enrolled")
+            # A revoke is a credential act, not a shared-token act: the signer
+            # proves the key, and the challenge is bound to this approval and
+            # to the revoke action (a signed approve cannot be replayed here).
+            try:
+                sign_count = approvals.verify_assertion(
+                    credential["public_key"],
+                    credential["sign_count"],
+                    client_data_json=body.client_data_json,
+                    authenticator_data=body.authenticator_data,
+                    signature=body.signature,
+                    expected_challenge=db.revoke_challenge(row["challenge"]),
+                    expected_origin=row["origin"],
+                    expected_rp_id=row["rp_id"],
+                )
+            except approvals.ApprovalVerificationError as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"assertion rejected: {exc}"
+                ) from exc
             try:
                 return db.revoke_approval(
-                    conn, approval_id, body.credential_id, reason=body.reason
+                    conn, approval_id, body.credential_id,
+                    body.signature, sign_count, reason=body.reason,
                 )
             except db.ApprovalNotFound as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
