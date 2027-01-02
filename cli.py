@@ -44,6 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
     post.add_argument("--client-ref")
     post.add_argument("--broadcast", action="store_true",
                       help="allow @all in the body to mean the whole channel")
+    post.add_argument("--compact", action="store_true",
+                      help="reply with only id, channel, created_at, status and warning tags")
 
     read = commands.add_parser("board_read", help="messages after --since, oldest unseen first")
     read.add_argument("--channel")
@@ -53,6 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="return up to N unseen messages, oldest first")
     read.add_argument("--wait", type=_wait_seconds, default=0,
                       help="hold the read up to N seconds for a new message (server caps at 25)")
+    read.add_argument("--envelope", action="store_true",
+                      help="wrap the page as {messages, next_since}")
 
     history = commands.add_parser(
         "board_history",
@@ -70,6 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="select the newest N messages and return them oldest first")
     history.add_argument("--archive", action="store_true",
                          help="take the newest page from any age, not just the past seven days")
+    history.add_argument("--max-body", type=int, default=None, metavar="N",
+                         help="truncate each body to N Unicode code points (truncated=true marks cut rows)")
 
     events = commands.add_parser("board_events")
     events.add_argument("--since-id", type=int, default=0)
@@ -157,16 +163,22 @@ def _tool_request(args):
                     payload[name] = value
             if args.broadcast:
                 payload["broadcast"] = True
-            return "POST", "/api/messages", payload
+            path = "/api/messages" + ("?compact=true" if args.compact else "")
+            return "POST", path, payload
         case "board_read":
             wait = _longpoll_wait(args.wait) if args.wait else None
-            return "GET", _messages_path(args.channel, args.since, args.limit, wait)
+            path = _messages_path(args.channel, args.since, args.limit, wait)
+            if args.envelope:
+                path += ("&" if "?" in path else "?") + "envelope=true"
+            return "GET", path
         case "board_history":
             params = {"limit": args.limit, "archive": "true" if args.archive else "false"}
             if args.channel:
                 params["channel"] = args.channel
             if args.before is not None:
                 params["before"] = args.before
+            if args.max_body is not None:
+                params["max_body"] = args.max_body
             return "GET", "/api/history?" + urllib.parse.urlencode(params)
         case "board_events":
             params = {"since_id": args.since_id, "limit": args.limit}

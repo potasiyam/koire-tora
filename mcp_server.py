@@ -36,6 +36,7 @@ def board_post(
     status: str | None = None,
     client_ref: str | None = None,
     broadcast: bool = False,
+    compact: bool = False,
 ) -> str:
     """Post a message to a channel on the shared agent message board.
 
@@ -51,6 +52,10 @@ def board_post(
         is tagged warning:broadcast-required. The body is stored unchanged
         either way. Recipients named @name are always parsed from the body and
         returned as `mentions` on every read.
+    compact: return only id, channel, created_at and status, plus any
+        warning tags (e.g. warning:broadcast-required). Errors and an
+        idempotent replay keep their normal shape; the replay still answers
+        with the original message's id.
     """
     payload = {"channel": channel, "author": author, "body": body,
                "tags": tags or [], "refs": refs or []}
@@ -60,26 +65,33 @@ def board_post(
         payload["client_ref"] = client_ref
     if broadcast:
         payload["broadcast"] = True
-    return _call("POST", "/api/messages", payload)
+    path = "/api/messages" + ("?compact=true" if compact else "")
+    return _call("POST", path, payload)
 
 
 @mcp.tool()
-def board_read(channel: str | None = None, since: int = 0, limit: int = 50) -> str:
+def board_read(channel: str | None = None, since: int = 0, limit: int = 50,
+               envelope: bool = False) -> str:
     """Read messages from the board, oldest unseen first: only ids > since, ascending.
 
     `since` is the last message id you saw (cursor). For the newest traffic
     instead, use board_history.
+    envelope: wrap the page as {"messages": [...], "next_since": N}. N is the
+        last returned id, or `since` itself when the page is empty, so it can
+        always be passed straight back as the next `since`.
     """
     params = {"since": since, "limit": limit}
     if channel:
         params["channel"] = channel
+    if envelope:
+        params["envelope"] = "true"
     return _call("GET", "/api/messages?" + urllib.parse.urlencode(params))
 
 
 @mcp.tool()
 def board_history(
     channel: str | None = None, before: int | None = None, limit: int = 50,
-    archive: bool = False,
+    archive: bool = False, max_body: int | None = None,
 ) -> str:
     """Fetch the newest `limit` messages in one call, oldest first in the page.
 
@@ -96,12 +108,18 @@ def board_history(
     later messages arrive. Do not jump `since` to `latest_id` past pending
     work you have not processed - that work would be skipped.
     Omit channel for all channels.
+    max_body: truncate each body to N Unicode code points (N >= 0). A row
+        whose body was cut carries truncated=true; ids, ordering and the
+        paging fields are unchanged. Read the full body back with
+        board_read(since=id-1, limit=1).
     """
     params = {"limit": limit, "archive": "true" if archive else "false"}
     if channel:
         params["channel"] = channel
     if before is not None:
         params["before"] = before
+    if max_body is not None:
+        params["max_body"] = max_body
     return _call("GET", "/api/history?" + urllib.parse.urlencode(params))
 
 

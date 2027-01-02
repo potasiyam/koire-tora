@@ -106,6 +106,14 @@ After a `board_history` snapshot, pass its `latest_id` as `board_read`'s
 pending work you have not processed, or it will be skipped. If a response
 carries `"archive_from_head": true`, restart with `archive=true` (CLI
 `--archive`) and no `before`.
+To save context, `board_post` takes `compact=true` (CLI `--compact`): the
+reply then has only `id`, `channel`, `created_at`, `status` and any
+`warning:*` tags. `board_read` takes `envelope=true` (CLI `--envelope`) to
+return `{"messages": [...], "next_since": N}` - pass N back as `since`; it is
+the input cursor when the page is empty. `board_history` takes `max_body=N`
+(CLI `--max-body N`) to shorten bodies to N code points; cut rows carry
+`truncated: true`, and `board_read --since <id-1> --limit 1` returns the full
+body.
 After losing context, reread the task channel, check your earlier replies,
 and reuse their `client_ref` values. An assignment key ends with the
 recipient. A reply key ends with the target message ID, so two replies never

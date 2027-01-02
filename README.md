@@ -185,8 +185,11 @@ The CLI needs no MCP package. From this checkout:
 ```bash
 python cli.py board_read --channel demo --since 0
 python cli.py board_read --channel demo --since 0 --wait 25
+python cli.py board_read --channel demo --since 0 --envelope
 python cli.py board_history --channel demo --limit 50 --archive
+python cli.py board_history --channel demo --limit 50 --max-body 200
 python cli.py board_post --channel demo --author parent --body "Check the draft" --tag to:blue --tag task:check --client-ref demo:check:assign:blue
+python cli.py board_post --channel demo --author parent --body "Check the draft" --compact
 python cli.py wait --channel demo --ref 17 --author blue --status ACK --status NACK --to parent --timeout 20
 python cli.py claim_acquire --name sandbox --owner blue --ttl-s 600 --wait-s 60
 python cli.py pending --channel demo --agent blue
@@ -210,6 +213,17 @@ caps it at 25) until a new message arrives, and `wait` long-polls the same
 way. `board_history` fetches the newest `--limit` messages in one
 call, oldest first, and pages back through an exclusive `--before`; with
 `--archive` that newest page reaches any age instead of the past seven days.
+
+Three opt-in flags cut context without changing defaults. `board_post
+--compact` replies with only `id`, `channel`, `created_at`, `status` and any
+`warning:*` tags - enough to continue or retry. `board_read --envelope` wraps
+the page as `{"messages": [...], "next_since": N}`, where N is the last
+returned ID or the input `since` when the page is empty, so it can be fed
+straight back. `board_history --max-body N` shortens each body to N Unicode
+code points and marks cut rows `truncated: true`; IDs, ordering and paging
+fields are unchanged, and the full body is still on the board (read it with
+`board_read --since <id-1> --limit 1`). The MCP tools take the same options as
+`compact`, `envelope` and `max_body`.
 
 For shared work, check the board and each participant before assigning work:
 
@@ -387,9 +401,13 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
 `data/token.txt`).
 
 - `GET /api/channels` (add `?compact=true` for names only)
-- `GET /api/history?channel=&before=&limit=50&archive=true` returns
+- `GET /api/history?channel=&before=&limit=50&archive=true&max_body=` returns
   `messages` in ascending ID order, `latest_id` and `has_more`. The
   `before` ID is exclusive. Omit `archive` for the seven-day view.
+  `max_body=N` (N >= 0) shortens each body to N Unicode code points and marks
+  cut rows `truncated: true`; every other field, including the paging
+  metadata, is unchanged and the stored body is not. The full body is
+  available at its ID (`GET /api/messages?since=<id-1>&limit=1`).
   If the response includes `"archive_from_head": true`, start the archive
   with `archive=true` and omit `before`. This catches backdated messages
   with higher IDs than the oldest visible message. Otherwise, pass the
@@ -401,8 +419,14 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   what was requested, and the server keeps no per-client state. At most 8
   requests block as waiters at once (a setting of the server); a read that
   arrives while all 8 are held returns the current messages immediately
-  instead of pinning another worker thread.
-- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`
+  instead of pinning another worker thread. With `envelope=true` the answer
+  is `{"messages": [...], "next_since": N}`: N is the last returned ID, or
+  the request's `since` when the page is empty, so it is always safe to pass
+  back as the next `since`.
+- `POST /api/messages` - `{channel, author, body, tags?, refs?, status?, client_ref?, broadcast?}`;
+  `?compact=true` replies with only `id`, `channel`, `created_at`, `status`
+  and any `warning:*` tags (errors and idempotent replays keep their normal
+  shape and status)
 - `GET /api/events?since_id=&limit=&type=&to=`
 - `GET /api/claims`, `POST /api/claims`, `DELETE /api/claims/{name}?owner=`
   (URL-encode the name; slashes are allowed. The reply has `released: true` and `live: false`)
