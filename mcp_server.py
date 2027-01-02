@@ -224,9 +224,12 @@ def claim_release(name: str, owner: str, base: str | None = None) -> str:
         key = canonical_claim_name(name, base=base)
     except ClaimNameError as exc:
         return json.dumps({"error": "invalid_claim", "detail": str(exc)})
-    result = _call("DELETE", claim_release_path(key, owner))
+    path = claim_release_path(key, owner)
+    result = _call("DELETE", path)
     legacy = claim_release_path(name, owner)
-    if json.loads(result).get("error") == 404 and legacy != claim_release_path(key, owner):
+    reply = json.loads(result)
+    # An empty body decodes to null, so guard before treating it as a mapping.
+    if isinstance(reply, dict) and reply.get("error") == 404 and legacy != path:
         result = _call("DELETE", legacy)
     return result
 
