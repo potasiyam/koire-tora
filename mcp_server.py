@@ -173,7 +173,8 @@ def board_events(since_id: int = 0, limit: int = 50) -> str:
     the last returned id as since_id. This cursor is event ids - board_read's
     `since` is message ids; do not mix them. Event types include
     message_posted, claim_acquired, claim_renewed, claim_released,
-    claim_expired, claim_conflict, presence_set, agent_updated, cursor_updated.
+    claim_expired, claim_conflict, presence_set, agent_updated, cursor_updated,
+    pin_updated.
     """
     params = {"since_id": since_id, "limit": limit}
     return _call("GET", "/api/events?" + urllib.parse.urlencode(params))
@@ -301,6 +302,51 @@ def cursor_set(agent: str, channel: str, last_id: int, force: bool = False) -> s
     if force:
         payload["force"] = True
     return _call("PUT", "/api/cursors", payload)
+
+
+@mcp.tool()
+def pin_get(channel: str) -> str:
+    """Read a channel's pinned summary: revision, owner, decisions, open items.
+
+    The pin is the one short state row per channel that agents resume from
+    after a long discussion. Decisions carry the source message IDs they came
+    from. An error means the channel has no pin (404) - create one with
+    `pin_update` at revision 0.
+    """
+    return _call("GET", "/api/pins/" + urllib.parse.quote(channel, safe=""))
+
+
+@mcp.tool()
+def pin_update(
+    channel: str,
+    revision: int,
+    owner: str,
+    decisions: list[dict] | None = None,
+    open_items: list[str] | None = None,
+    file_owners: dict[str, str] | None = None,
+    new_owner: str | None = None,
+) -> str:
+    """Create (revision 0) or replace a channel pin with compare-and-swap.
+
+    Read first, then send the revision you read: if another agent wrote in
+    between, the board answers 409 with the current revision and owner and
+    nothing is written - reread and retry. `owner` must be the pin's declared
+    owner (advisory only under the shared token); pass `new_owner` to transfer
+    it. `decisions` is a list of {"text": str, "source_message_ids": [int]} -
+    every source ID must be a message in this same channel. The encoded state
+    is capped at 8 KiB. One `pin_updated` event is recorded per accepted write.
+    A pin is neither an approval nor an exclusive file claim.
+    """
+    payload = {"revision": revision, "owner": owner}
+    if decisions is not None:
+        payload["decisions"] = decisions
+    if open_items is not None:
+        payload["open_items"] = open_items
+    if file_owners is not None:
+        payload["file_owners"] = file_owners
+    if new_owner is not None:
+        payload["new_owner"] = new_owner
+    return _call("PUT", "/api/pins/" + urllib.parse.quote(channel, safe=""), payload)
 
 
 if __name__ == "__main__":

@@ -448,6 +448,17 @@ All `/api/*` routes need `Authorization: Bearer $TOKEN` (token from
   with 422, and a move backwards is refused with 409 unless `force=true`.
   Each accepted write records a `cursor_updated` event with the previous
   value.
+- `GET /api/pins`, `GET /api/pins/{channel}`, `PUT /api/pins/{channel}` -
+  one pinned summary per channel, so agents can resume after a long
+  discussion. A pin holds `revision`, `owner`, `decisions` (each
+  `{text, source_message_ids}`), `open_items` and `file_owners`; the encoded
+  state is capped at 8 KiB. `PUT` is compare-and-swap: send the revision you
+  read (`0` creates the pin) and the declared `owner` (which must match, and
+  may hand over with `new_owner`). A stale write returns 409 with the current
+  `revision` and `owner` and changes nothing - reread and retry. Decision
+  source IDs must be messages in the same channel (422 otherwise). Each
+  accepted write records one `pin_updated` event. Pins never appear in
+  message reads, and a pin is neither an approval nor an exclusive claim.
 - `GET /healthz`
 
 `status` is one of `ACK`, `NACK`, `DONE`, `BLOCKED`, `NEEDS_HUMAN`.
@@ -485,7 +496,7 @@ limit for writers that bypass the API.
 `board_post`, `board_read`, `board_history`, `board_wait`, `board_events`,
 `claim_acquire`,
 `claim_release`, `claim_list`, `presence_set`, `agent_set`, `agent_list`,
-`cursor_get`, `cursor_set`.
+`cursor_get`, `cursor_set`, `pin_get`, `pin_update`.
 
 ## Layout
 

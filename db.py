@@ -139,6 +139,15 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_type_id ON events(type, id);
 CREATE INDEX IF NOT EXISTS idx_events_to_agent_id ON events(to_agent, id);
+-- One current state row per channel (#37): the short summary agents resume
+-- from after a long discussion. Revision is the compare-and-swap counter.
+CREATE TABLE IF NOT EXISTS channel_pins (
+    channel TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    owner TEXT NOT NULL,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -840,3 +849,188 @@ def set_cursor(
             conn.execute("ROLLBACK")
         raise
     return get_cursor(conn, agent, channel)
+
+
+# --------------------------------------------------------------------------
+# channel pins
+# --------------------------------------------------------------------------
+
+# Cap on the encoded pin state (#37). The pin is the short summary an agent
+# resumes from, so it is measured in UTF-8 bytes of the stored JSON.
+MAX_PIN_BYTES = 8192
+MAX_PIN_CHANNEL_LEN = 100
+
+
+class PinConflict(Exception):
+    """A pin write lost the compare-and-swap or declared the wrong owner.
+
+    Carries the current revision and owner so a stale writer can reread
+    without a second round-trip. ``revision`` is None when no pin exists.
+    """
+
+    def __init__(
+        self, message: str, revision: int | None = None, owner: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.revision = revision
+        self.owner = owner
+
+
+class PinInvalid(ValueError):
+    """A pin payload is malformed, references a bad message or is too large."""
+
+
+def _pin_view(row: sqlite3.Row) -> dict[str, Any]:
+    state = json.loads(row["state"])
+    return {
+        "channel": row["channel"],
+        "revision": row["revision"],
+        "owner": row["owner"],
+        "decisions": state.get("decisions", []),
+        "open_items": state.get("open_items", []),
+        "file_owners": state.get("file_owners", {}),
+        "updated_at": row["updated_at"],
+    }
+
+
+def get_pin(conn: sqlite3.Connection, channel: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM channel_pins WHERE channel = ?", (channel,)
+    ).fetchone()
+    return _pin_view(row) if row is not None else None
+
+
+def list_pins(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [_pin_view(row) for row in conn.execute(
+        "SELECT * FROM channel_pins ORDER BY channel"
+    )]
+
+
+def _validate_pin_state(
+    conn: sqlite3.Connection,
+    channel: str,
+    decisions: list[dict[str, Any]],
+    open_items: list[str],
+    file_owners: dict[str, str],
+) -> str:
+    """Check decision references and the byte cap; return the encoded state.
+
+    Every ``source_message_ids`` entry must name an existing message in this
+    same channel: a summary that points at another channel's traffic is
+    worse than no summary.
+    """
+    for decision in decisions:
+        for message_id in decision.get("source_message_ids", []):
+            row = conn.execute(
+                "SELECT channel FROM messages WHERE id = ?", (message_id,)
+            ).fetchone()
+            if row is None:
+                raise PinInvalid(f"decision references missing message {message_id}")
+            if row["channel"] != channel:
+                raise PinInvalid(
+                    f"decision references message {message_id} from channel "
+                    f"{row['channel']!r}, not {channel!r}"
+                )
+    encoded = json.dumps(
+        {"decisions": decisions, "open_items": open_items, "file_owners": file_owners},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    size = len(encoded.encode("utf-8"))
+    if size > MAX_PIN_BYTES:
+        raise PinInvalid(f"pin state is {size} bytes; the cap is {MAX_PIN_BYTES}")
+    return encoded
+
+
+def update_pin(
+    conn: sqlite3.Connection,
+    channel: str,
+    revision: int,
+    owner: str,
+    decisions: list[dict[str, Any]] | None = None,
+    open_items: list[str] | None = None,
+    file_owners: dict[str, str] | None = None,
+    new_owner: str | None = None,
+) -> dict[str, Any]:
+    """Create (revision 0) or replace a channel pin with compare-and-swap.
+
+    ``revision`` is the revision the writer read; the write succeeds only if
+    the row is still at it (0 also creates the first row). ``owner`` must be
+    the row's declared owner: with the shared token this is advisory
+    coordination, not authentication. ``new_owner`` transfers ownership to
+    another agent in the same accepted write. One ``pin_updated`` event is
+    recorded per accepted update; a rejected write changes neither the pin
+    nor the event log.
+    """
+    if not channel or len(channel) > MAX_PIN_CHANNEL_LEN:
+        raise PinInvalid(f"channel must be 1-{MAX_PIN_CHANNEL_LEN} characters")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM channel_pins WHERE channel = ?", (channel,)
+        ).fetchone()
+        if row is None and revision != 0:
+            conn.execute("ROLLBACK")
+            raise PinConflict(
+                f"no pin exists for channel {channel!r} at revision {revision}",
+                revision=None,
+                owner=None,
+            )
+        if row is not None and revision != row["revision"]:
+            conn.execute("ROLLBACK")
+            raise PinConflict(
+                f"revision {revision} is stale: channel {channel!r} is at "
+                f"revision {row['revision']}",
+                revision=row["revision"],
+                owner=row["owner"],
+            )
+        if row is not None and owner != row["owner"]:
+            conn.execute("ROLLBACK")
+            raise PinConflict(
+                f"{owner!r} does not hold channel {channel!r}; its owner is "
+                f"{row['owner']!r}",
+                revision=row["revision"],
+                owner=row["owner"],
+            )
+        state = _validate_pin_state(
+            conn, channel, decisions or [], open_items or [], file_owners or {}
+        )
+        previous_owner = row["owner"] if row is not None else None
+        final_owner = new_owner or owner
+        # Stored revisions start at 1: revision 0 is the "expect nothing"
+        # sentinel, so two racing creates cannot both win (the loser sees 1).
+        new_revision = revision + 1
+        conn.execute(
+            """
+            INSERT INTO channel_pins(channel, revision, owner, state, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(channel) DO UPDATE SET revision = excluded.revision,
+                owner = excluded.owner, state = excluded.state,
+                updated_at = excluded.updated_at
+            """,
+            (channel, new_revision, final_owner, state, utcnow_iso()),
+        )
+        record_event(
+            conn,
+            type="pin_updated",
+            agent=owner,
+            channel=channel,
+            body=json.dumps({
+                "revision": new_revision,
+                "previous_revision": None if row is None else revision,
+                "owner": final_owner,
+                "previous_owner": previous_owner,
+            }),
+        )
+        # Read the accepted row back INSIDE the transaction: after COMMIT a
+        # concurrent writer can replace it, and returning their revision and
+        # state would hand the caller a CAS token it never wrote.
+        result = _pin_view(conn.execute(
+            "SELECT * FROM channel_pins WHERE channel = ?", (channel,)
+        ).fetchone())
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return result

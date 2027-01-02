@@ -112,6 +112,31 @@ class CursorIn(BaseModel):
     force: bool = False
 
 
+class PinDecisionIn(BaseModel):
+    """One decision and the messages it came from (same channel only)."""
+
+    text: str = Field(min_length=1, max_length=1000)
+    source_message_ids: list[Annotated[int, Field(ge=0, le=db.MAX_INT64)]] = Field(
+        default_factory=list, max_length=20
+    )
+
+
+class PinIn(BaseModel):
+    # The revision the writer read; 0 creates the first pin. The board's
+    # compare-and-swap accepts the write only if the row is still there.
+    revision: int = Field(ge=0, le=db.MAX_INT64)
+    # Declared owner: must match the stored owner. With the shared token this
+    # is advisory coordination, not authentication.
+    owner: str = Field(min_length=1, max_length=100)
+    # Transfers the pin to another agent in the same accepted write.
+    new_owner: str | None = Field(default=None, min_length=1, max_length=100)
+    decisions: list[PinDecisionIn] = Field(default_factory=list, max_length=50)
+    open_items: list[Annotated[str, Field(max_length=500)]] = Field(
+        default_factory=list, max_length=50
+    )
+    file_owners: dict[str, str] = Field(default_factory=dict)
+
+
 # --------------------------------------------------------------------------
 # auth
 # --------------------------------------------------------------------------
@@ -521,6 +546,44 @@ def create_app(
             except db.CursorRegression as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except db.CursorOutOfRange as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # ---- channel pins ---------------------------------------------------
+    @api.get("/pins")
+    def get_pins(request: Request) -> list[dict[str, Any]]:
+        with closing(_connect(request)) as conn:
+            return db.list_pins(conn)
+
+    @api.get("/pins/{channel:path}")
+    def get_pin(request: Request, channel: str) -> dict[str, Any]:
+        with closing(_connect(request)) as conn:
+            pin = db.get_pin(conn, channel)
+        if pin is None:
+            raise HTTPException(status_code=404, detail=f"no pin for channel {channel!r}")
+        return pin
+
+    @api.put("/pins/{channel:path}", response_model=None)
+    def put_pin(request: Request, channel: str, pin: PinIn) -> dict[str, Any] | JSONResponse:
+        with closing(_connect(request)) as conn:
+            try:
+                return db.update_pin(
+                    conn,
+                    channel,
+                    pin.revision,
+                    pin.owner,
+                    decisions=[d.model_dump() for d in pin.decisions],
+                    open_items=pin.open_items,
+                    file_owners=pin.file_owners,
+                    new_owner=pin.new_owner,
+                )
+            except db.PinConflict as exc:
+                # The current revision and owner ride along so a stale writer
+                # can reread and retry; nothing was written.
+                return JSONResponse(
+                    status_code=409,
+                    content={"detail": str(exc), "revision": exc.revision, "owner": exc.owner},
+                )
+            except db.PinInvalid as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     app.include_router(api)
