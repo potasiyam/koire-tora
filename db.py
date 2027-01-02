@@ -1022,9 +1022,15 @@ def update_pin(
                 "previous_owner": previous_owner,
             }),
         )
+        # Read the accepted row back INSIDE the transaction: after COMMIT a
+        # concurrent writer can replace it, and returning their revision and
+        # state would hand the caller a CAS token it never wrote.
+        result = _pin_view(conn.execute(
+            "SELECT * FROM channel_pins WHERE channel = ?", (channel,)
+        ).fetchone())
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return get_pin(conn, channel)
+    return result

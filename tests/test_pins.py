@@ -96,6 +96,55 @@ def test_compare_and_swap_one_wins_one_409(board):
     assert retried.status_code == 200 and retried.json()["revision"] == 3
 
 
+class _InterleavingConnection:
+    """Connection proxy that runs a hook right after the next COMMIT."""
+
+    def __init__(self, conn, after_commit):
+        self._conn = conn
+        self._after_commit = after_commit
+
+    def execute(self, sql, *args):
+        result = self._conn.execute(sql, *args)
+        if sql.strip().upper() == "COMMIT" and self._after_commit is not None:
+            hook, self._after_commit = self._after_commit, None
+            hook()
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def test_accepted_update_returns_its_own_revision_not_a_later_writers(tmp_path):
+    data_dir = tmp_path / "data"
+    board_at(data_dir)  # creates and initialises board.db
+    first = db.connect(data_dir / "board.db")
+    second = db.connect(data_dir / "board.db")
+    try:
+        assert db.update_pin(first, "demo", 0, "alice", open_items=["a"])["revision"] == 1
+        seen_by_other = []
+
+        def other_writer():
+            # A second connection commits between the first write's COMMIT
+            # and the point where the first write builds its response.
+            pin = db.update_pin(second, "demo", 2, "alice", open_items=["theirs"])
+            seen_by_other.append(pin["revision"])
+
+        response = db.update_pin(
+            _InterleavingConnection(first, other_writer),
+            "demo", 1, "alice", open_items=["mine"],
+        )
+        # The accepted write reports what it wrote, not the later writer's row.
+        assert seen_by_other == [3]
+        assert response["revision"] == 2
+        assert response["open_items"] == ["mine"]
+        # A fresh read does see the later writer.
+        assert db.get_pin(second, "demo")["revision"] == 3
+        assert db.get_pin(second, "demo")["open_items"] == ["theirs"]
+    finally:
+        first.close()
+        second.close()
+
+
 def test_writing_without_a_pin_conflicts(board):
     client, token = board
     response = put_pin(client, token, revision=3, owner="alice")
